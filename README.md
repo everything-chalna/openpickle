@@ -73,6 +73,14 @@ Python standard library, and never opens the login session or the network:
 python3 skills/pickle-sessions/scripts/pickle-sessions search "dinner" --since 2026-11-01
 ```
 
+## Talking to Pickle from the terminal
+
+[`skills/pickle-cli`](skills/pickle-cli/SKILL.md) is the agent skill for the Bun CLI in `ts/`.
+`pickle --json send --wait` sends a message and prints one JSON object when the reply arrives.
+`pickle watch` is the live event stream. It uses its own login-session file, not the desktop
+app's, and it does not install anything on the machine. The JSON fields and exit codes are in
+[ts/docs/cli-json.md](ts/docs/cli-json.md).
+
 ## Get it
 
 Download the packaged app from [GitHub Releases](https://github.com/junhoyeo/openpickle/releases).

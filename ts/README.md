@@ -88,7 +88,9 @@ the `User-Agent` and so on). The defaults in `IOS_PROFILE` are the values from t
 English-language iPhone in Korea with the KOR storefront. Override any of them with
 `profile: { ... }`. `deviceId` (sent with read cursors and device reports) and `launchId` default to
 new random UUIDs; pass your own to keep them stable. Transport headers are left to the runtime's
-`fetch`; under Node it also adds `sec-fetch-mode` and its own `accept-encoding`.
+`fetch`; under Node it also adds `sec-fetch-mode` and its own `accept-encoding`. Redirects are
+followed only when the next URL keeps the base URL's protocol and host. The runtime is told not
+to follow them itself, so a `Location` on another host cannot receive the bearer token.
 
 ## Endpoints
 
@@ -360,7 +362,8 @@ request, and a file large enough to need one.
 
 `events()` opens `GET /api/events` and yields typed events until the server closes the stream.
 The server first sends its current state (usage, character status, widgets, sync revision), then
-changes as they happen. Reconnecting is up to the caller. The server suggests a delay with
+changes as they happen. Reconnecting is up to the caller. The CLI's `events` and `watch` commands
+do reconnect; this method does not. The server suggests a delay with
 `retry:` (1.25 s and 2.2 s in the captures), but `events()` does not pass that value on.
 
 | `event` | `data.kind` | Payload |
@@ -386,13 +389,14 @@ An event name outside this list arrives as `{ event: "unknown", name, data }`.
 ```sh
 # A login session file: {"login_session_token": "ls_…"}. The CLI locks the file's session
 # for the full command, including a running events stream.
-export PICKLE_SESSION_FILE=~/.config/pickle/login-session.json
+export PICKLE_SESSION_FILE=~/.config/pickle/cli-login-session.json
 bun src/cli.ts login +821012345678  # texts a code, asks for it, writes the session file
 # Or an access token from the app's Authorization header, valid for 5 minutes:
 # export PICKLE_TOKEN='eyJhbGciOiJFUzI1NiIs...'
 
 bun src/cli.ts sync
 bun src/cli.ts send character "안녕"
+bun src/cli.ts --json send --wait --timeout 120 character "안녕"  # one object once the reply arrives
 bun src/cli.ts phone-call synthetic-call-id       # read status and transcript only
 bun src/cli.ts search 점심         # one result per line: seq, date, label, snippet with [matches]
 bun src/cli.ts explore travel       # Explore offers by section: title, call to action, how many asked
@@ -400,16 +404,32 @@ bun src/cli.ts attachments character  # photos and files, newest first: date, ki
 bun src/cli.ts thumbnail "attachments/2026-01-02/scan 1.pdf" scan.jpg  # JPEG thumbnail of one
 bun src/cli.ts download "attachments/2026-01-02/scan 1.pdf" scan.pdf   # the file itself
 bun src/cli.ts export ./messages    # full history of every room, one JSON file per room
-bun src/cli.ts events               # one JSON object per line
+bun src/cli.ts events               # one JSON object per line; watch is the same command
+bun src/cli.ts watch --since 120    # drop live events at or below that sequence
 bun src/cli.ts screen handoffs
 bun src/cli.ts get /api/secure/transfers
 bun src/cli.ts token                # claims and seconds left of PICKLE_TOKEN
 ```
 
-Never point `PICKLE_SESSION_FILE` at the desktop app's own login-session file. Give this CLI
-its own file. The CLI refuses to run when its sibling `.lock` directory already exists; if a
-crash left it behind, remove it only after confirming no other CLI is using that session.
-`download` streams into a temporary file and only replaces the chosen output after success.
+`--json` wraps every result in `{"ok":true,"command","data"}` and writes failures as one JSON
+object on stderr. The field list and exit codes (0 ok, 2 usage, 3 auth, 4 timeout, 5 network or
+API) are in [docs/cli-json.md](docs/cli-json.md). `send --wait` listens on `GET /api/events` and
+reads `history/delta` only if that stream ends or the timeout hits without a reply. `watch` is
+`events`: both reconnect after a dropped stream until SIGINT. Agents should follow
+[skills/pickle-cli/SKILL.md](../skills/pickle-cli/SKILL.md).
+
+Requests stay on the client's base URL. The CLI's base URL is always
+`https://character-api-prod.picklemem.com`; a redirect to any other origin is refused, and the
+CLI does not read a base URL from the environment. Error text is stripped of bearer tokens, JWTs,
+and `ls_…` session tokens.
+
+Never point `PICKLE_SESSION_FILE` at the desktop app's own login-session file
+(`~/Library/Application Support/openpickle/session.json` on macOS, or
+`${XDG_DATA_HOME:-~/.local/share}/openpickle/session.json` on Linux). Give this CLI its own file.
+The CLI refuses to run when its sibling `.lock` directory already exists; if a crash left it
+behind, remove it only after confirming no other CLI is using that session. It also refuses a
+symlink or a hard link. `download` streams into a temporary file and only replaces the chosen
+output after success.
 
 ## Verification
 
