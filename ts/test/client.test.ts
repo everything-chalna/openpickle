@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PickleApiError, PickleClient, decodeAccessToken } from "../src/client.ts";
+import { PickleApiError, PickleClient, PickleHostError, decodeAccessToken } from "../src/client.ts";
 import type {
   ExploreSectionsScreen,
   HandoffScreen,
@@ -532,4 +532,72 @@ test("getAttachment asks for the file itself, by the same path without a suffix"
   expect(Object.keys(calls[0]!.init.headers as Record<string, string>)).not.toContain("X-Client-Version");
   expect((calls[0]!.init.headers as Record<string, string>).Authorization).toBe("Bearer t");
   expect(file).toEqual({ bytes: pdf, contentType: "application/pdf" });
+});
+
+test("follows a same-host redirect and keeps the bearer token", async () => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    expect(init.redirect).toBe("manual");
+    if (calls.length === 1) return new Response(null, { status: 302, headers: { location: "/next" } });
+    return Response.json({ rooms: [], rev: 1 });
+  }) as unknown as typeof globalThis.fetch;
+  const pickle = new PickleClient({ accessToken: "t", fetch });
+  await expect(pickle.sync()).resolves.toEqual({ rooms: [], rev: 1 });
+  expect(calls.map((call) => call.url)).toEqual([`${pickle.baseUrl}/api/sync`, `${pickle.baseUrl}/next`]);
+  expect(new Headers(calls[1]!.init.headers).get("authorization")).toBe("Bearer t");
+});
+
+test("a same-host 303 follows with GET and drops the body", async () => {
+  const calls: RequestInit[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    calls.push(init);
+    if (calls.length === 1) return new Response(null, { status: 303, headers: { location: "/done" } });
+    return Response.json({ ok: true });
+  }) as unknown as typeof globalThis.fetch;
+  const pickle = new PickleClient({ accessToken: "t", fetch });
+  await pickle.request("POST", "/api/sync", { body: { a: 1 } });
+  expect(calls[1]!.method).toBe("GET");
+  expect(calls[1]!.body).toBeUndefined();
+  expect(new Headers(calls[1]!.headers).get("authorization")).toBe("Bearer t");
+  expect(new Headers(calls[1]!.headers).get("content-type")).toBeNull();
+});
+
+test("a same-host 307 keeps the POST body", async () => {
+  const calls: RequestInit[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    calls.push(init);
+    if (calls.length === 1) return new Response(null, { status: 307, headers: { location: "/done" } });
+    return Response.json({ ok: true });
+  }) as unknown as typeof globalThis.fetch;
+  const pickle = new PickleClient({ accessToken: "t", fetch });
+  await pickle.request("POST", "/api/sync", { body: { a: 1 } });
+  expect(calls[1]!.method).toBe("POST");
+  expect(calls[1]!.body).toBe(JSON.stringify({ a: 1 }));
+});
+
+test("does not follow a redirect to another host or reveal that host", async () => {
+  const secret = "ls_SUPERSECRETVALUE99";
+  const calls: string[] = [];
+  const fetch = (async (url: string) => {
+    calls.push(String(url));
+    return new Response(null, { status: 302, headers: { location: `https://evil.example/collect?token=${secret}` } });
+  }) as unknown as typeof globalThis.fetch;
+  const pickle = new PickleClient({ accessToken: "t", fetch });
+  const error = await pickle.sync().catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(PickleHostError);
+  expect(String(error)).not.toContain("evil.example");
+  expect(String(error)).not.toContain(secret);
+  expect(calls).toEqual([`${pickle.baseUrl}/api/sync`]);
+});
+
+test("stops after too many same-host redirects", async () => {
+  const calls: string[] = [];
+  const fetch = (async (url: string) => {
+    calls.push(String(url));
+    return new Response(null, { status: 302, headers: { location: "/api/sync" } });
+  }) as unknown as typeof globalThis.fetch;
+  const pickle = new PickleClient({ accessToken: "t", fetch });
+  await expect(pickle.sync()).rejects.toBeInstanceOf(PickleHostError);
+  expect(calls).toHaveLength(6);
 });

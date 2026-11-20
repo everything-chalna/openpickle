@@ -126,6 +126,17 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * A request or redirect whose origin is not this client's base URL.
+ * The message never includes the blocked URL, which can carry a token.
+ */
+export class PickleHostError extends Error {
+  constructor(message = "Blocked a request outside the Pickle API host") {
+    super(message);
+    this.name = "PickleHostError";
+  }
+}
+
 /** A non-2xx response. `detail` is the server's reason code when it sent one. */
 export class PickleApiError extends Error {
   readonly method: string;
@@ -269,8 +280,8 @@ export class PickleClient {
   // ---- Rooms and chat ----
 
   /** `GET /api/sync`: every room with its cursors and unread counts. */
-  sync(): Promise<SyncResponse> {
-    return this.request("GET", "/api/sync");
+  sync(options: { signal?: AbortSignal } = {}): Promise<SyncResponse> {
+    return this.request("GET", "/api/sync", { signal: options.signal });
   }
 
   /** `GET /api/rooms/{room}/history`: the latest messages of a room (up to 200), for a first load. */
@@ -279,9 +290,13 @@ export class PickleClient {
   }
 
   /** `GET /api/rooms/{room}/history/delta`: what happened in a room after `afterSeq`. */
-  getHistoryDelta(roomId: string, options: { afterSeq: number; limit?: number }): Promise<HistoryDelta> {
+  getHistoryDelta(
+    roomId: string,
+    options: { afterSeq: number; limit?: number; signal?: AbortSignal },
+  ): Promise<HistoryDelta> {
     return this.request("GET", `/api/rooms/${encodeURIComponent(roomId)}/history/delta`, {
       query: { after_seq: options.afterSeq, limit: options.limit ?? 500 },
+      signal: options.signal,
     });
   }
 
@@ -314,13 +329,16 @@ export class PickleClient {
   async sendMessage(
     roomId: string,
     text: string,
-    options: { clientMsgId?: string; inCall?: boolean; context?: MessageContext } = {},
+    options: { clientMsgId?: string; inCall?: boolean; context?: MessageContext; signal?: AbortSignal } = {},
   ): Promise<SendMessageResponse & { client_msg_id: string }> {
     const clientMsgId = options.clientMsgId ?? crypto.randomUUID();
     const response = await this.request<SendMessageResponse>(
       "POST",
       `/api/rooms/${encodeURIComponent(roomId)}/messages`,
-      { body: { text, client_msg_id: clientMsgId, in_call: options.inCall ?? false, context: options.context } },
+      {
+        body: { text, client_msg_id: clientMsgId, in_call: options.inCall ?? false, context: options.context },
+        signal: options.signal,
+      },
     );
     return { ...response, client_msg_id: clientMsgId };
   }
@@ -575,21 +593,58 @@ export class PickleClient {
     const { signal } = options;
     const execute = async (token?: string) => {
       signal?.throwIfAborted();
-      const response = await this.fetchImpl(url, {
-        method,
-        headers: token === undefined ? headers : { ...headers, Authorization: `Bearer ${token}` },
-        body,
-        signal,
-      });
-      if (!response.ok) {
-        const text = await response.text();
-        let errorBody: unknown = text;
+      // Redirects are followed here, and only when they stay on this client's origin. The
+      // runtime must not follow them: a cross-host Location would send the bearer token away.
+      let currentUrl = url;
+      let currentMethod = method;
+      let currentBody = body;
+      let currentHeaders: Record<string, string> =
+        token === undefined ? { ...headers } : { ...headers, Authorization: `Bearer ${token}` };
+      for (let hop = 0; ; hop++) {
+        signal?.throwIfAborted();
+        assertAllowedOrigin(currentUrl, this.baseUrl);
+        const response = await this.fetchImpl(currentUrl, {
+          method: currentMethod,
+          headers: currentHeaders,
+          body: currentBody,
+          signal,
+          redirect: "manual",
+        });
+        if (!isRedirect(response.status)) {
+          if (!response.ok) {
+            const text = await response.text();
+            let errorBody: unknown = text;
+            try {
+              errorBody = JSON.parse(text);
+            } catch {}
+            throw new PickleApiError(method, path, response.status, errorBody);
+          }
+          return response;
+        }
+        const location = response.headers.get("location");
+        await response.body?.cancel().catch(() => {});
+        if (location === null || hop >= MAX_REDIRECTS) {
+          throw new PickleHostError("Blocked a redirect from the Pickle API");
+        }
+        let next: URL;
         try {
-          errorBody = JSON.parse(text);
-        } catch {}
-        throw new PickleApiError(method, path, response.status, errorBody);
+          next = new URL(location, currentUrl);
+        } catch {
+          throw new PickleHostError("Blocked a redirect from the Pickle API");
+        }
+        assertAllowedOrigin(next, this.baseUrl);
+        const switchToGet =
+          response.status === 303 ||
+          ((response.status === 301 || response.status === 302) &&
+            currentMethod !== "GET" &&
+            currentMethod !== "HEAD");
+        if (switchToGet) {
+          currentMethod = "GET";
+          currentBody = undefined;
+          currentHeaders = withoutContentType(currentHeaders);
+        }
+        currentUrl = next.toString();
       }
-      return response;
     };
 
     signal?.throwIfAborted();
@@ -663,6 +718,34 @@ export class PickleClient {
     }
     return headers;
   }
+}
+
+const MAX_REDIRECTS = 5;
+
+function isRedirect(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+/** Same protocol and host as `baseUrl`, port included. The blocked target is never put in the error. */
+function assertAllowedOrigin(target: string | URL, baseUrl: string): void {
+  let url: URL;
+  let allowed: URL;
+  try {
+    url = typeof target === "string" ? new URL(target) : target;
+    allowed = new URL(baseUrl);
+  } catch {
+    throw new PickleHostError();
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new PickleHostError();
+  if (url.protocol !== allowed.protocol || url.host !== allowed.host) throw new PickleHostError();
+}
+
+function withoutContentType(headers: Record<string, string>): Record<string, string> {
+  const copy: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== "content-type") copy[name] = value;
+  }
+  return copy;
 }
 
 /**
