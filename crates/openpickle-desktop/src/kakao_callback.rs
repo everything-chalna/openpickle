@@ -1,6 +1,11 @@
 //! The Kakao OAuth redirect that brings the browser back to this app.
 use openpickle_api::kakao::KAKAO_REDIRECT_URI;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::register;
+
 /// The URL scheme the Kakao redirect uses.
 pub fn scheme() -> &'static str {
     KAKAO_REDIRECT_URI
