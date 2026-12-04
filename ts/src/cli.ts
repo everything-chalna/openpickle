@@ -25,8 +25,8 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
   send <room> <text>           send a message; <room> may be "character"
   send <room> [text] --file <path>...
                                send files with an optional text; --file repeats, up to 10
-                               files of at most 20 MB (pictures, PDF, text and Office files).
-                               Not available yet: the upload request is not verified
+                               files of at most 20 MB (pictures, PDF, text and Office files);
+                               prints the send acknowledgment with the attachment paths
   phone-call <id>              read a phone call's current status and transcript
   handoff <name>               read one task's plan and progress log
   search <query>               messages containing <query>, newest first, one per line:
@@ -197,9 +197,18 @@ switch (command) {
     }
     if (paths.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} files per message, got ${paths.length}`);
     const files = paths.map((path) => attachmentFile(basename(path), new Uint8Array(readFileSync(path))));
-    throw new Error(
-      `${files.length} file(s) checked, nothing sent: the attachment upload request has not been captured from the iOS app yet (see docs/file-attachments.md)`,
-    );
+    const roomId = await resolveRoom(room);
+    const uploads = [];
+    for (const file of files) {
+      const uploadId = crypto.randomUUID();
+      const { ref } = await pickle.uploadAttachment(file, uploadId);
+      await pickle.registerPendingAttachment(ref, uploadId);
+      uploads.push({ ref, uploadId });
+    }
+    for (const { uploadId } of uploads) await pickle.releasePendingAttachment(uploadId);
+    const attachments = uploads.map(({ ref }) => ref);
+    print({ ...(await pickle.sendMessage(roomId, words.join(" "), { attachments })), attachments });
+    break;
   }
   case "phone-call": {
     const [callId, ...rest] = args;
