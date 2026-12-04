@@ -152,7 +152,8 @@ Everything is under the user's application-support directory
   files. See [Your data](../../README.md#your-data) for the published app's session cleanup
   behavior. The log's format (`room.json`, `room-<id>.jsonl`, `identity.json`) is also read by the
   [`pickle-sessions`](../../skills/pickle-sessions/SKILL.md) skill, so a change to it should change
-  the skill too.
+  the skill too. The app can display documents from older logs when the server's file note
+  matches the saved file metadata; upgrading does not discard offline history.
 
 ## Code map
 

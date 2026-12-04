@@ -33,6 +33,7 @@ impl Recorded {
 #[derive(Clone, Debug)]
 pub struct Reply {
     pub status: u16,
+    pub location: Option<String>,
     pub content_type: String,
     pub body: Vec<u8>,
     /// Waits this long before answering.
@@ -43,6 +44,7 @@ impl Reply {
     pub fn json(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
+            location: None,
             content_type: "application/json".into(),
             body: body.into(),
             delay: Duration::ZERO,
@@ -94,9 +96,13 @@ async fn serve(stream: TcpStream, handler: Arc<Handler>, requests: Arc<Mutex<Vec
         if !reply.delay.is_zero() {
             tokio::time::sleep(reply.delay).await;
         }
+        let location = reply
+            .location
+            .map_or_else(String::new, |url| format!("location: {url}\r\n"));
         let head = format!(
-            "HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\n\r\n",
+            "HTTP/1.1 {} X\r\n{}content-type: {}\r\ncontent-length: {}\r\n\r\n",
             reply.status,
+            location,
             reply.content_type,
             reply.body.len()
         );

@@ -111,6 +111,9 @@ These are the SDK's Pickle API methods, not a list of Bun CLI commands. The
 | GET | `/api/rooms/{room}/history/page?limit=&before_seq=` | `getHistoryPage(room, { beforeSeq, limit })` | Up to 250 messages before a sequence number, with reactions and card states. See [History pages and attachments](#history-pages-and-attachments). |
 | GET | `/api/attachments/{path}/thumbnail` | `getAttachmentThumbnail(path)` | A JPEG preview of a photo or PDF in a message. Returns `{ bytes, contentType }`. |
 | GET | `/api/attachments/{path}` | `getAttachment(path)`, `getAttachmentResponse(path)` | The original file as buffered `{ bytes, contentType }` or a raw response for streaming. |
+| POST | `/api/attachments?filename=&upload_id=` | `uploadAttachment(file, uploadId)` | Uploads one file as the raw body with its MIME type and returns `{ status, ref }`, the attachment path a message refers to. Check the file first with `attachmentFile(name, bytes)`. See [docs/file-attachments.md](../docs/file-attachments.md). |
+| POST | `/api/attachments/pending` | `registerPendingAttachment(ref, uploadId)` | Records an uploaded file as waiting in the composer. |
+| DELETE | `/api/attachments/pending/{upload_id}` | `releasePendingAttachment(uploadId)` | Releases the pending upload; the app calls it right before the send that carries the file. |
 | POST | `/api/rooms/{room}/messages` | `sendMessage(room, text, { clientMsgId?, inCall?, context?, replyTo? })` | Acknowledges the send; the character's response arrives on `events()`. See [Sending messages](#sending-messages). |
 | PUT | `/api/rooms/{room}/read` | `markRead(room, seq)` | Moves this device's read cursor. |
 | GET | `/api/phone-calls/{call_id}` | `getPhoneCall(callId)` | Current call state and transcript. The id is encoded as one path segment. |
@@ -146,8 +149,9 @@ methods do not establish the request format for undocumented actions.
 answer. Read the answer from `events()`. The SDK accepts [Explore offer context](#explore)
 and can send a quoted reply through `replyTo`. That option adds a top-level `reply_to` with `target_id`, `part`, `text`,
 `role`, and optional `kind` and `path`. The outbound format was inferred from stored history;
-quoted replies have not been verified against the live service. The CLI's `send <room> <text>`
-sends plain text only and does not expose quote, offer, or in-call options.
+quoted replies have not been verified against the live service. The CLI can send text, files, or both:
+`pickle send <room> [text] --file <path> [--file <path> ...]`. Use `--` before literal text
+that looks like an option. The CLI does not expose quote, offer, or in-call options.
 
 ## Phone calls
 

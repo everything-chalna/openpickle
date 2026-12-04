@@ -379,6 +379,17 @@ fn file_card(item: &crate::model::Attachment, room: Pixels, cx: &RowContext) -> 
     let on_link = cx.on_link.clone();
     let target = format!("attachment:{}", item.path);
     let selection = cx.selection.clone();
+    // On your own green bubble the usual link and faint colors fade into the background.
+    let (detail_color, link_color) = match cx.row.side {
+        Side::Mine => (
+            theme::alpha(theme::ON_MINE, 0.62),
+            theme::alpha(theme::ON_MINE, 0.85),
+        ),
+        Side::Theirs => (
+            theme::alpha(theme::TEXT_FAINT, 1.),
+            theme::alpha(theme::LINK, 1.),
+        ),
+    };
     let mut labels = div().flex_1().min_w_0().flex().flex_col().gap(px(3.));
     if !item.name.is_empty() {
         labels = labels.child(div().text_size(theme::LABEL).child(plain(&item.name, cx)));
@@ -387,14 +398,15 @@ fn file_card(item: &crate::model::Attachment, room: Pixels, cx: &RowContext) -> 
         labels = labels.child(
             div()
                 .text_size(px(13.))
-                .text_color(theme::color(theme::TEXT_FAINT))
+                .text_color(detail_color)
                 .child(plain(&item.detail, cx)),
         );
     }
     labels = labels.child(
         div()
             .text_size(px(12.))
-            .text_color(theme::color(theme::LINK))
+            .text_color(link_color)
+            .underline()
             .child("Preview"),
     );
     div()

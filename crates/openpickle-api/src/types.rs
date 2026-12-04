@@ -18,6 +18,15 @@ pub struct StatusOk {
     pub status: String,
 }
 
+/// The answer to [`PickleClient::upload_attachment`](crate::PickleClient::upload_attachment).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachmentUploaded {
+    pub status: String,
+    /// The attachment path a message refers to: `attachments/<day>/<name>-<id>.<ext>`.
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApiErrorBody {
     /// Machine-readable reason, e.g. `location_disabled` or `token_expired`.
@@ -581,6 +590,10 @@ pub struct HistoryItem {
     pub inline_images: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_meta: Option<BTreeMap<String, ImageMeta>>,
+    /// Document paths of a message you sent. The server also appends
+    /// `[file attached: <path>]` to the message text for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     /// File path to URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_files: Option<BTreeMap<String, String>>,

@@ -1,6 +1,6 @@
 //! Replays a Proxyman capture (`.proxymanlogv2`) through `PickleClient` against a local mock
 //! server and checks that, for every recorded request, the client sends the same method, path,
-//! raw query string, JSON body and app headers, and that it parses the recorded response (or
+//! raw query string, request body and app headers, and that it parses the recorded response (or
 //! fails with the recorded status). Nothing goes to the network. Output never contains bodies,
 //! header values or ids, because captures hold tokens and private messages.
 //!
@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
 use mock_server::{MockServer, Recorded, Reply};
+use openpickle_api::attachment::AttachmentFile;
 use openpickle_api::{
     ClientOptions, ClientProfile, Credentials, EndPhoneCallOptions, Error, LogStoreListingsRequest,
     MessageContext, PermissionSnapshot, PickleClient, PickleEvent, ReplyTo, SendMessageOptions,
@@ -60,6 +61,9 @@ fn read_capture(file: &str) -> Result<Vec<Flow>, Box<dyn std::error::Error>> {
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name()?.into_owned();
+        if !name.starts_with("request_") {
+            continue;
+        }
         let mut raw = Vec::new();
         entry.read_to_end(&mut raw)?;
         let entry: Value = serde_json::from_slice(&raw)?;
@@ -151,6 +155,12 @@ fn decode_segment(segment: &str) -> String {
 
 /// The endpoint label: path with private resource ids replaced.
 fn label(flow: &Flow) -> String {
+    if flow.path == "/api/attachments/pending" {
+        return format!("{} /api/attachments/pending", flow.method);
+    }
+    if flow.path.starts_with("/api/attachments/pending/") {
+        return format!("{} /api/attachments/pending/{{upload_id}}", flow.method);
+    }
     if flow.path.starts_with("/api/attachments/") {
         let thumbnail = if flow.path.ends_with("/thumbnail") {
             "/thumbnail"
@@ -174,7 +184,7 @@ fn label(flow: &Flow) -> String {
 }
 
 /// A client that identifies itself exactly as the recorded app launch did.
-fn client_for(flow: &Flow, json: &Value, http: &reqwest::Client, base_url: &str) -> PickleClient {
+fn client_for(flow: &Flow, json: &Value, base_url: &str) -> PickleClient {
     let h = &flow.headers;
     let get = |name: &str| h.get(name).cloned();
     let mut profile = ClientProfile::ios();
@@ -211,14 +221,20 @@ fn client_for(flow: &Flow, json: &Value, http: &reqwest::Client, base_url: &str)
         Some(token) => Credentials::AccessToken(token.to_owned()),
         None => Credentials::SignedOut,
     };
-    PickleClient::new(ClientOptions {
-        credentials,
-        device_id: json["device_id"].as_str().map(str::to_owned),
-        launch_id: get("x-client-launch-id"),
-        profile,
-        base_url: Some(base_url.to_owned()),
-        http: Some(http.clone()),
-    })
+    PickleClient::new_with_http_builder(
+        ClientOptions {
+            credentials,
+            device_id: json["device_id"].as_str().map(str::to_owned),
+            launch_id: get("x-client-launch-id"),
+            profile,
+            base_url: Some(base_url.to_owned()),
+            http: None,
+        },
+        reqwest::Client::builder()
+            .no_proxy()
+            .gzip(true)
+            .brotli(true),
+    )
     .expect("client options are valid")
 }
 
@@ -306,12 +322,27 @@ async fn call(client: &PickleClient, flow: &Flow, json: &Value) -> Option<Result
                     .await,
             )
         }
+        ("POST", ["", "api", "attachments"]) => {
+            let Ok(file) = AttachmentFile::new(q("filename"), flow.body.clone()) else {
+                return Some(Err("recorded file did not pass attachment checks".into()));
+            };
+            done(client.upload_attachment(&file, &q("upload_id")).await)
+        }
+        ("POST", ["", "api", "attachments", "pending"]) => done(
+            client
+                .register_pending_attachment(&s("ref"), &s("upload_id"))
+                .await,
+        ),
+        ("DELETE", ["", "api", "attachments", "pending", upload_id]) => {
+            done(client.release_pending_attachment(upload_id).await)
+        }
         ("POST", ["", "api", "rooms", room, "messages"]) => {
             let options = SendMessageOptions {
                 client_msg_id: Some(s("client_msg_id")),
                 in_call: json["in_call"].as_bool().unwrap_or_default(),
                 context: json.get("context").map(from::<MessageContext>),
                 reply_to: from::<Option<ReplyTo>>(&json["reply_to"]),
+                attachments: from::<Option<Vec<String>>>(&json["attachments"]).unwrap_or_default(),
             };
             done(client.send_message(room, &s("text"), options).await)
         }
@@ -455,20 +486,29 @@ fn compare(flow: &Flow, sent: &[Recorded]) -> Vec<String> {
     if sent.query != flow.query {
         problems.push("query string differs".into());
     }
-    let parse =
-        |body: &[u8]| (!body.is_empty()).then(|| serde_json::from_slice::<Value>(body).ok());
-    let (ours, theirs) = (parse(&sent.body), parse(&flow.body));
-    if ours != theirs {
-        let keys = |v: &Option<Option<Value>>| match v {
-            Some(Some(Value::Object(map))) => map.keys().cloned().collect::<Vec<_>>().join(","),
-            Some(_) => "non-object".into(),
-            None => "none".into(),
-        };
-        problems.push(format!(
-            "JSON body differs (keys sent: {}; recorded: {})",
-            keys(&ours),
-            keys(&theirs)
-        ));
+    if flow.method == "POST" && flow.path == "/api/attachments" {
+        if sent.body != flow.body {
+            problems.push("raw body differs".into());
+        }
+    } else {
+        let parse =
+            |body: &[u8]| (!body.is_empty()).then(|| serde_json::from_slice::<Value>(body).ok());
+        let (ours, theirs) = (parse(&sent.body), parse(&flow.body));
+        if matches!((&ours, &theirs), (Some(None), Some(None))) && sent.body != flow.body {
+            problems.push("raw body differs".into());
+        }
+        if ours != theirs {
+            let keys = |v: &Option<Option<Value>>| match v {
+                Some(Some(Value::Object(map))) => map.keys().cloned().collect::<Vec<_>>().join(","),
+                Some(_) => "non-object".into(),
+                None => "none".into(),
+            };
+            problems.push(format!(
+                "JSON body differs (keys sent: {}; recorded: {})",
+                keys(&ours),
+                keys(&theirs)
+            ));
+        }
     }
     let sent_headers: BTreeMap<&str, &str> = sent
         .headers
@@ -527,11 +567,6 @@ async fn main() -> ExitCode {
     })
     .await;
     let base_url = server.url();
-    let http = reqwest::Client::builder()
-        .gzip(true)
-        .brotli(true)
-        .build()
-        .expect("HTTP client");
 
     let mut results: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut uncovered: Vec<(String, usize)> = Vec::new();
@@ -540,11 +575,12 @@ async fn main() -> ExitCode {
         let json: Value = serde_json::from_slice(&flow.body).unwrap_or(Value::Null);
         *current.lock().unwrap() = Some(Reply {
             status: flow.status,
+            location: None,
             content_type: flow.response_type.clone(),
             body: flow.response_body.clone(),
             delay: std::time::Duration::ZERO,
         });
-        let client = client_for(flow, &json, &http, &base_url);
+        let client = client_for(flow, &json, &base_url);
         let outcome = if NOT_COVERED.contains(&flow.path.as_str()) {
             None
         } else {
@@ -601,9 +637,37 @@ async fn main() -> ExitCode {
         results.len(),
         uncovered.len()
     );
-    if failed > 0 {
+    if failed > 0 || results.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_text_attachments_are_compared_as_bytes() {
+        let flow = Flow {
+            name: String::new(),
+            method: "POST".into(),
+            path: "/api/attachments".into(),
+            query: String::new(),
+            headers: BTreeMap::new(),
+            body: b"{ }\n".to_vec(),
+            status: 200,
+            response_type: String::new(),
+            response_body: Vec::new(),
+        };
+        let request = Recorded {
+            method: flow.method.clone(),
+            path: flow.path.clone(),
+            query: flow.query.clone(),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        };
+        assert_eq!(compare(&flow, &[request]), ["raw body differs"]);
     }
 }

@@ -11,6 +11,13 @@ export interface StatusOk {
   status: "ok";
 }
 
+/** The answer to `uploadAttachment`. */
+export interface AttachmentUploaded {
+  status: "ok";
+  /** The attachment path a message refers to: `attachments/<day>/<name>-<id>.<ext>`. */
+  ref: string;
+}
+
 export interface ApiErrorBody {
   /** Machine-readable reason, e.g. `location_disabled`, or `token_expired` (seen on a live probe). */
   detail: string;
@@ -394,6 +401,11 @@ export interface HistoryItem {
   /** Image path to URL. */
   inline_images?: Record<string, string>;
   image_meta?: Record<string, { w: number; h: number; blurhash: string }>;
+  /**
+   * Document paths of a message you sent. The server also appends `[file attached: <path>]` to the
+   * message text for each.
+   */
+  files?: string[];
   /** File path to URL. */
   inline_files?: Record<string, string>;
   file_meta?: Record<string, { name: string; size: number; pages?: number }>;

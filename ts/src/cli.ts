@@ -9,6 +9,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "nod
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { attachmentPaths, parseSendArgs, readAttachment, uploadForSend } from "./cli-attachments.ts";
 import { PickleClient, decodeAccessToken } from "./client.ts";
 import { saveAttachmentResponse } from "./download.ts";
 import type { HistoryItem, LoginSessionRefresh } from "./types.ts";
@@ -21,7 +22,11 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
   token                        claims and remaining lifetime of PICKLE_TOKEN
   sync                         rooms with cursors and unread counts
   history <room> [after_seq]   room history after a sequence number (default 0)
-  send <room> <text>           send a message; <room> may be "character"
+  send <room> [--] <text>      send a message; use -- before literal text; <room> may be "character"
+  send <room> [text] --file <path>...
+                               send files with an optional text; --file repeats, up to 10
+                               files of at most 20 MiB (pictures, PDF, text and Office files);
+                               prints the send acknowledgment with the attachment paths
   phone-call <id>              read a phone call's current status and transcript
   handoff <name>               read one task's plan and progress log
   search <query>               messages containing <query>, newest first, one per line:
@@ -170,9 +175,15 @@ switch (command) {
     break;
   }
   case "send": {
-    const [room, ...words] = args;
-    if (!room || words.length === 0) throw new Error("send <room> <text>");
-    print(await pickle.sendMessage(await resolveRoom(room), words.join(" ")));
+    const { room, text, paths } = parseSendArgs(args);
+    if (paths.length === 0) {
+      print(await pickle.sendMessage(await resolveRoom(room), text));
+      break;
+    }
+    const files = paths.map(readAttachment);
+    const roomId = await resolveRoom(room);
+    const attachments = await uploadForSend(pickle, files);
+    print({ ...(await pickle.sendMessage(roomId, text, { attachments })), attachments });
     break;
   }
   case "phone-call": {
@@ -213,8 +224,7 @@ switch (command) {
     if (!room) throw new Error("attachments <room>");
     const seen = new Set<string>();
     for await (const item of newestFirst(await resolveRoom(room))) {
-      const paths = [...(item.attachments ?? []), ...Object.keys(item.image_meta ?? {}), ...Object.keys(item.file_meta ?? {})];
-      for (const path of paths) {
+      for (const path of attachmentPaths(item)) {
         if (seen.has(path)) continue;
         seen.add(path);
         const image = item.image_meta?.[path];

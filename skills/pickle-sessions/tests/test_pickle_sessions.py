@@ -94,6 +94,10 @@ class CacheDirectoryTest(unittest.TestCase):
 
 
 class LoadTest(CacheTest):
+    def test_both_photos_and_sent_documents_count_as_attachments(self) -> None:
+        self.write(item(1, "user", "Two files", attachments=["photo.png"], files=["photo.png", "report.pdf"]))
+        self.assertEqual(load().messages[0].attachments, 2)
+
     def test_a_later_item_replaces_an_earlier_one(self) -> None:
         self.write(item(1, "user", "first draft"), item(2, "assistant", "<bubble>hi</bubble>"), item(1, "user", "final words"))
         messages = load().messages

@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mock_server::{MockServer, Reply};
+use openpickle_api::attachment::AttachmentFile;
 use openpickle_api::{
     ClientOptions, Credentials, EndPhoneCallOptions, Error, KakaoLoginOutcome, LoginSession,
     Method, PickleClient, ReplyTo, RequestOptions, SendMessageOptions, decode_access_token,
@@ -748,6 +749,179 @@ async fn kakao_and_sms_issue_the_same_session_without_bearer_or_app_proof() {
         assert_eq!(call.header("authorization"), None);
         assert_eq!(call.header("x-pickle-sign-in-flow"), Some("2"));
     }
+}
+
+#[tokio::test]
+async fn raw_upload_redirects_never_reach_the_destination() {
+    let destination =
+        MockServer::start(|_| Reply::json(200, r#"{"status":"ok","ref":"other"}"#)).await;
+    let file = AttachmentFile::new("note.txt", b"private bytes".as_slice()).unwrap();
+    for status in [302, 307, 308] {
+        let location = destination.url();
+        let origin = MockServer::start(move |_| Reply {
+            location: Some(location.clone()),
+            ..Reply::json(status, "")
+        })
+        .await;
+        let options = ClientOptions {
+            credentials: Credentials::AccessToken("test".into()),
+            base_url: Some(origin.url()),
+            ..ClientOptions::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-custom-transport", HeaderValue::from_static("yes"));
+        let builder = reqwest::Client::builder()
+            .default_headers(headers)
+            .no_proxy();
+        for pickle in [
+            PickleClient::new(options.clone()).unwrap(),
+            PickleClient::new_with_http_builder(options.clone(), builder).unwrap(),
+        ] {
+            let error = pickle.upload_attachment(&file, "u").await.unwrap_err();
+            assert_eq!(error.api().unwrap().status, status);
+        }
+        let uploads = origin.take();
+        assert_eq!(uploads.len(), 2);
+        assert!(
+            uploads
+                .iter()
+                .all(|upload| upload.body == file.bytes().as_ref())
+        );
+        assert_eq!(uploads[1].header("x-custom-transport"), Some("yes"));
+        assert!(destination.take().is_empty());
+
+        let prebuilt = PickleClient::new(ClientOptions {
+            http: Some(reqwest::Client::new()),
+            ..options
+        })
+        .unwrap();
+        assert!(matches!(
+            prebuilt.upload_attachment(&file, "u").await,
+            Err(Error::UploadTransport)
+        ));
+        assert!(origin.take().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn uploads_register_and_release_an_attachment_as_the_app_does() {
+    let server = MockServer::start(|request| match request.path.as_str() {
+        "/api/attachments" => Reply::json(
+            200,
+            r#"{"status":"ok","ref":"attachments/2026-12-04/photo-test-0f1e.jpg"}"#,
+        ),
+        _ => Reply::json(200, r#"{"status":"ok"}"#),
+    })
+    .await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+    let file = AttachmentFile::new("봄 소풍.jpg", b"JPEG".to_vec()).unwrap();
+
+    let uploaded = pickle.upload_attachment(&file, "u-1").await.unwrap();
+    pickle
+        .register_pending_attachment(&uploaded.reference, "u-1")
+        .await
+        .unwrap();
+    pickle.release_pending_attachment("u-1").await.unwrap();
+
+    assert_eq!(
+        uploaded.reference,
+        "attachments/2026-12-04/photo-test-0f1e.jpg"
+    );
+    let [upload, pending, release] = &server.take()[..] else {
+        panic!("three requests");
+    };
+    assert_eq!(
+        (
+            upload.method.as_str(),
+            upload.path.as_str(),
+            upload.query.as_str()
+        ),
+        (
+            "POST",
+            "/api/attachments",
+            "filename=%EB%B4%84%20%EC%86%8C%ED%92%8D.jpg&upload_id=u-1"
+        )
+    );
+    assert_eq!(upload.body, b"JPEG");
+    assert_eq!(upload.header("content-type"), Some("image/jpeg"));
+    assert_eq!(upload.header("upload-complete"), Some("?1"));
+    assert_eq!(upload.header("upload-draft-interop-version"), Some("6"));
+    assert_eq!(
+        upload.header("authorization"),
+        Some("Bearer synthetic-token")
+    );
+    assert_eq!(upload.header("x-client-version"), None);
+
+    assert_eq!(
+        (pending.method.as_str(), pending.path.as_str()),
+        ("POST", "/api/attachments/pending")
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&pending.body).unwrap(),
+        serde_json::json!({ "ref": "attachments/2026-12-04/photo-test-0f1e.jpg", "upload_id": "u-1" })
+    );
+    assert_eq!(
+        (
+            release.method.as_str(),
+            release.path.as_str(),
+            release.body.len()
+        ),
+        ("DELETE", "/api/attachments/pending/u-1", 0)
+    );
+}
+
+#[tokio::test]
+async fn send_message_only_includes_attachments_when_there_are_some() {
+    let server =
+        MockServer::start(|_| Reply::json(200, r#"{"status":"ok","responder":"chat","seq":null}"#))
+            .await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+    for attachments in [Vec::new(), vec!["attachments/2026-12-04/a.png".to_owned()]] {
+        let options = SendMessageOptions {
+            client_msg_id: Some("m".into()),
+            attachments,
+            ..Default::default()
+        };
+        pickle.send_message("room", "", options).await.unwrap();
+    }
+
+    let sent: Vec<serde_json::Value> = server
+        .take()
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        sent[0],
+        serde_json::json!({ "text": "", "client_msg_id": "m", "in_call": false })
+    );
+    assert_eq!(
+        sent[1],
+        serde_json::json!({
+            "text": "",
+            "client_msg_id": "m",
+            "in_call": false,
+            "attachments": ["attachments/2026-12-04/a.png"],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_sent_document_is_listed_under_files() {
+    let server = MockServer::start(|_| {
+        Reply::json(
+            200,
+            r#"{"v":1,"messages":[{"role":"user","id":"m","text":"보고서\n[file attached: attachments/2026-12-04/보고서-0f1e.pdf]","at":1.0,"seq":40,"files":["attachments/2026-12-04/보고서-0f1e.pdf"],"file_meta":{"attachments/2026-12-04/보고서-0f1e.pdf":{"name":"보고서-0f1e.pdf","size":193,"pages":1}}}],"reactions":[],"card_states":[],"has_more":false,"next_before":40}"#,
+        )
+    })
+    .await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+
+    let page = pickle.get_history_page("room", 41, 10).await.unwrap();
+
+    assert_eq!(
+        page.messages[0].files.as_deref(),
+        Some(&["attachments/2026-12-04/보고서-0f1e.pdf".to_owned()][..])
+    );
 }
 
 #[tokio::test]

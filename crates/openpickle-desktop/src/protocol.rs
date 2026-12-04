@@ -3,6 +3,7 @@
 
 use crate::phone::CallSummary;
 use crate::profile::ProfileData;
+use openpickle_api::attachment::AttachmentFile;
 use openpickle_api::{HandoffItem, HandoffScreen, PhoneCallTranscript, ReplyTo};
 use std::{path::PathBuf, sync::Arc};
 
@@ -43,6 +44,8 @@ pub enum Command {
         text: String,
         offer: Option<String>,
         reply_to: Option<Arc<ReplyTo>>,
+        /// Uploaded first; the message then refers to them.
+        files: Vec<AttachmentFile>,
     },
     /// Read the friends and the invite link: what was cached first, then the server's answer.
     LoadSocial,

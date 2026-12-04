@@ -3,6 +3,7 @@
 //! The wire contract is documented in `ts/README.md`; the TypeScript client in `ts/` is the
 //! reference this crate follows.
 
+pub mod attachment;
 mod client;
 pub mod events;
 pub mod kakao;
@@ -61,6 +62,10 @@ pub enum Error {
     },
     #[error("could not encode the request body: {0}")]
     Encode(serde_json::Error),
+    #[error(
+        "custom HTTP clients require PickleClient::new_with_http_builder for attachment uploads"
+    )]
+    UploadTransport,
     #[error("not a JWT")]
     InvalidToken,
     #[error("value is not allowed in an HTTP header")]

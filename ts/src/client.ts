@@ -1,4 +1,5 @@
 import { kakaoAuthorize, exchangeKakaoCode, type KakaoConfig } from "./kakao.ts";
+import type { AttachmentFile } from "./attachment.ts";
 import { SseParser, toPickleEvent, type PickleEvent } from "./events.ts";
 import type {
   ApiErrorBody,
@@ -34,6 +35,7 @@ import type {
   SocialScope,
   SocialSnapshot,
   StatusOk,
+  AttachmentUploaded,
   SyncResponse,
   UiDefinitions,
 } from "./types.ts";
@@ -121,6 +123,8 @@ export interface RequestOptions {
   query?: Record<string, string | number | undefined> | URLSearchParams;
   /** Serialized as JSON. */
   body?: unknown;
+  /** Bytes sent as they are, instead of `body`; set their Content-Type in `headers`. */
+  rawBody?: Uint8Array<ArrayBuffer>;
   headers?: Record<string, string>;
   /**
    * `bearer` (default): app identity headers and the bearer token. `app`: identity headers only.
@@ -334,7 +338,17 @@ export class PickleClient {
   async sendMessage(
     roomId: string,
     text: string,
-    options: { clientMsgId?: string; inCall?: boolean; context?: MessageContext; replyTo?: ReplyTo } = {},
+    options: {
+      clientMsgId?: string;
+      inCall?: boolean;
+      context?: MessageContext;
+      replyTo?: ReplyTo;
+      /**
+       * Attachment paths of files uploaded with `uploadAttachment`, sent as `attachments` when not
+       * empty.
+       */
+      attachments?: string[];
+    } = {},
   ): Promise<SendMessageResponse & { client_msg_id: string }> {
     const clientMsgId = options.clientMsgId ?? crypto.randomUUID();
     const response = await this.request<SendMessageResponse>(
@@ -347,10 +361,39 @@ export class PickleClient {
           in_call: options.inCall ?? false,
           context: options.context,
           reply_to: options.replyTo ?? undefined,
+          attachments: options.attachments?.length ? options.attachments : undefined,
         },
       },
     );
     return { ...response, client_msg_id: clientMsgId };
+  }
+
+  /**
+   * `POST /api/attachments?filename=&upload_id=`: uploads one file as the raw body, typed by its MIME
+   * type, with the resumable-upload headers iOS sends for a single complete upload. `uploadId` is a
+   * new UUID the app reuses to register and release the upload. The answer holds the attachment
+   * path (`attachments/<day>/<name>-<id>.<ext>`) a message refers to.
+   */
+  uploadAttachment(file: AttachmentFile, uploadId: string): Promise<AttachmentUploaded> {
+    return this.request("POST", "/api/attachments", {
+      query: { filename: file.name, upload_id: uploadId },
+      rawBody: file.bytes,
+      headers: { "Content-Type": file.mimeType, "Upload-Draft-Interop-Version": "6", "Upload-Complete": "?1" },
+      auth: "token",
+    });
+  }
+
+  /** `POST /api/attachments/pending`: records an uploaded file as waiting in the composer. */
+  registerPendingAttachment(ref: string, uploadId: string): Promise<StatusOk> {
+    return this.request("POST", "/api/attachments/pending", { body: { ref, upload_id: uploadId }, auth: "token" });
+  }
+
+  /**
+   * `DELETE /api/attachments/pending/{upload_id}`: releases a pending upload. The app calls it right
+   * before sending the message that carries the file.
+   */
+  releasePendingAttachment(uploadId: string): Promise<StatusOk> {
+    return this.request("DELETE", `/api/attachments/pending/${encodeURIComponent(uploadId)}`, { auth: "token" });
   }
 
   /** `PUT /api/rooms/{room}/read`: moves this device's read cursor. */
@@ -608,7 +651,7 @@ export class PickleClient {
     const query = queryString(options.query);
     const separator = query === "" ? "" : path.includes("?") ? "&" : "?";
     const url = this.baseUrl + path + separator + query;
-    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const body = options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
     const { signal } = options;
     const execute = async (token?: string) => {
       signal?.throwIfAborted();
@@ -617,6 +660,8 @@ export class PickleClient {
         headers: token === undefined ? headers : { ...headers, Authorization: `Bearer ${token}` },
         body,
         signal,
+        // Never forward local attachment bytes to a redirect destination.
+        redirect: options.rawBody === undefined ? undefined : "error",
       });
       if (!response.ok) {
         const text = await response.text();
