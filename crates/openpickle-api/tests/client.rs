@@ -845,3 +845,22 @@ async fn send_message_only_includes_attachments_when_there_are_some() {
         })
     );
 }
+
+#[tokio::test]
+async fn a_sent_document_is_listed_under_files() {
+    let server = MockServer::start(|_| {
+        Reply::json(
+            200,
+            r#"{"v":1,"messages":[{"role":"user","id":"m","text":"보고서\n[file attached: attachments/2026-12-04/보고서-0f1e.pdf]","at":1.0,"seq":40,"files":["attachments/2026-12-04/보고서-0f1e.pdf"],"file_meta":{"attachments/2026-12-04/보고서-0f1e.pdf":{"name":"보고서-0f1e.pdf","size":193,"pages":1}}}],"reactions":[],"card_states":[],"has_more":false,"next_before":40}"#,
+        )
+    })
+    .await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+
+    let page = pickle.get_history_page("room", 41, 10).await.unwrap();
+
+    assert_eq!(
+        page.messages[0].files.as_deref(),
+        Some(&["attachments/2026-12-04/보고서-0f1e.pdf".to_owned()][..])
+    );
+}

@@ -567,6 +567,10 @@ pub struct HistoryItem {
     pub inline_images: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_meta: Option<BTreeMap<String, ImageMeta>>,
+    /// Document paths of a message you sent. The server also appends
+    /// `[file attached: <path>]` to the message text for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     /// File path to URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_files: Option<BTreeMap<String, String>>,

@@ -75,3 +75,18 @@ test("sendMessage sends attachments only when there are some", async () => {
     { text: "", client_msg_id: "m2", in_call: false, attachments: ["attachments/2026-12-04/a.png"] },
   ]);
 });
+
+test("history lists a sent document under files", async () => {
+  const { fetch } = recorder(
+    JSON.stringify({
+      v: 1,
+      messages: [{ role: "user", id: "m", text: "보고서", at: 1, seq: 40, files: ["attachments/2026-12-04/보고서-0f1e.pdf"] }],
+      reactions: [],
+      card_states: [],
+      has_more: false,
+      next_before: 40,
+    }),
+  );
+  const page = await new PickleClient({ accessToken: "t", fetch }).getHistoryPage("room", { beforeSeq: 41 });
+  expect(page.messages[0]!.files).toEqual(["attachments/2026-12-04/보고서-0f1e.pdf"]);
+});
