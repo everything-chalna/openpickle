@@ -20,6 +20,9 @@ servers the iOS app does, with your own account.
 
 - **Chat with your Pickle from your desktop.** Bubbles, cards, timestamps and the composer follow
   the iOS chat screen. Korean lines break between words, and the text field supports Korean input.
+- **Send files in chat.** Use **+** to pick files or drag them into the chat, then send them
+  with or without text. The app accepts up to 10 files per message and 20 MiB per file.
+  These are local limits; Pickle's server limits are unknown.
 - **Live.** Your message, the character's replies and what it is doing right now ("Searching
   Web…") arrive over the server's event stream as they happen.
 - **Archive.** The third tab collects pictures and files as conversation history loads. It
@@ -63,11 +66,9 @@ message. Clear it with the × in the composer or Escape. Mixed-content messages 
 Reply because their part numbering is not established. Outbound reply compatibility is
 inferred from saved history and has not been verified against the live service. The app also
 shows reactions on received messages. It does not send reactions or request-card answers,
-upload or share files, generate website previews, or manage friends, tickets, or account
-settings. Direct microphone chat is not implemented. See the
+share files through other apps, generate website previews, or manage friends, tickets, or
+account settings. Direct microphone chat is not implemented. See the
 [desktop README](crates/openpickle-desktop/README.md) for details.
-
-The published v1.0.0 downloads predate the newer source changes.
 
 ## Searching your chat from coding agents
 
@@ -83,16 +84,19 @@ python3 skills/pickle-sessions/scripts/pickle-sessions search "dinner" --since 2
 
 ## Get it
 
-Download the packaged app from [GitHub Releases](https://github.com/junhoyeo/openpickle/releases).
-[v1.0.0](https://github.com/junhoyeo/openpickle/releases/tag/v1.0.0) includes:
+Download the app from [GitHub Releases](https://github.com/junhoyeo/openpickle/releases).
+Match the release version to the filename. For v1.1.0, the packaging scripts produce:
 
-- `OpenPickle-1.0.0-arm64.dmg` for Apple Silicon Macs;
-- `OpenPickle-1.0.0-x86_64.dmg` for Intel Macs;
-- `OpenPickle-1.0.0-windows-x86_64.zip` for Windows 10 and 11 on x86-64 PCs.
+| Platform | File |
+| --- | --- |
+| Apple Silicon Mac | `OpenPickle-1.1.0-arm64.dmg` |
+| Intel Mac | `OpenPickle-1.1.0-x86_64.dmg` |
+| Windows 10 or 11 on an x86-64 PC | `OpenPickle-1.1.0-windows-x86_64.zip` |
 
-The Windows release check verifies that the unpacked executable opens a window. It does not
-verify sign-in, Korean input or other in-app workflows. The Intel build was launched under
-Rosetta, not tested on Intel hardware. There are no published Windows ARM64 or Linux packages.
+The Windows release check opens a window from the unpacked executable. It does not test
+sign-in, Korean input or other in-app workflows. The [v1.0.0](https://github.com/junhoyeo/openpickle/releases/tag/v1.0.0)
+Intel build was launched under Rosetta, not on Intel hardware. The release workflow does not
+build Windows ARM64 or Linux packages.
 
 On macOS, drag OpenPickle to Applications. The app is ad hoc signed and is not notarized. On its
 first launch, Control-click OpenPickle in Finder, choose **Open**, then confirm **Open**. If macOS
@@ -171,7 +175,7 @@ The notes on the API (endpoints, phone sign-in, login sessions, the event stream
 
 - The app stores a login session and a copy of your conversation under
   `~/Library/Application Support/openpickle` on macOS, readable by you only, or
-  `%APPDATA%\openpickle` on Windows, inside your user profile. In current source, choose
+  `%APPDATA%\openpickle` on Windows, inside your user profile. In v1.1.0, choose
   **My Pickle → Sign out** to remove this desktop login and its local chat cache. This does not
   sign your phone out. Files you saved to Downloads are separate and are not removed.
 - The login session holds a single-use refresh token that changes on every refresh. Only one
