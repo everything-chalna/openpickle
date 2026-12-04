@@ -30,6 +30,10 @@ Use keyboard input rather than paste: paste bypasses the IME.
 - **Live updates** over the server's event stream: your message, the character's replies and what
   it is doing appear as they happen.
 - **Sending**: a message shows at once and is replaced by the server's copy when it arrives.
+- **File attachments**: click **+** or drop files into chat. Remove a file from the composer
+  before sending, or send the files with or without text. Supported formats are JPEG, PNG,
+  HEIC, GIF, WebP, PDF, plain text, Markdown, CSV, Word, Excel and PowerPoint. Video and
+  pasting files or images from the clipboard are not supported.
 - **Archive** (the third tab, or Cmd-4, and in the menu): pictures and files from loaded
   conversation history, grouped by day, newest first. Media is a grid of three; a file is a row
   with its preview, name, kind, pages and size. Files can open directly in a preview panel or
@@ -61,8 +65,8 @@ Use keyboard input rather than paste: paste bypasses the IME.
   Select All. Cmd-C and Cmd-A work too when the composer has no selection or text of its own. A
   selection is read from the loaded conversation, not just from the rows on screen.
 
-The 3D World menu item is disabled. There is no direct microphone chat with Pickle, upload or
-sharing action, or website preview card. Existing reactions and quoted replies are displayed
+The 3D World menu item is disabled. There is no direct microphone chat with Pickle, file
+sharing through other apps, or website preview card. Existing reactions and quoted replies are displayed
 when available, but the desktop does not send reactions or answer request cards. Friends and invites show lists and let you copy an invite link; there is no
 friend-request management, friend detail page, contact import, or sharing through other apps.
 The desktop controls are in English; there is no full localization.
@@ -115,8 +119,8 @@ or recording downloads. The release audit checked End call offline, not on a liv
 ## Packaging
 
 Use the [published releases](https://github.com/junhoyeo/openpickle/releases) for Apple Silicon,
-Intel Mac and Windows x86-64 builds. The [root README](../../README.md#get-it) lists the available
-downloads, first-launch steps and platform verification limits.
+Intel Mac and Windows x86-64 builds. The [root README](../../README.md#get-it) lists the package
+filenames, first-launch steps and platform verification limits.
 
 `macos/package.sh` builds `OpenPickle.app` and a disk image into `target/macos/`. Pass
 `aarch64-apple-darwin` or `x86_64-apple-darwin` to choose an architecture; with no argument it
@@ -149,8 +153,8 @@ Everything is under the user's application-support directory
   may use the data directory at a time. Removing this file alone leaves the cache on disk.
 - `cache/`: the room history as an append-only log, the character's picture, the last answers
   for Friends and Explore, the pictures of friends' characters and of offers, and a few small
-  files. See [Your data](../../README.md#your-data) for the published app's session cleanup
-  behavior. The log's format (`room.json`, `room-<id>.jsonl`, `identity.json`) is also read by the
+  files. See [Your data](../../README.md#your-data) for how signing out in v1.1.0
+  clears the local session and cache. The log's format (`room.json`, `room-<id>.jsonl`, `identity.json`) is also read by the
   [`pickle-sessions`](../../skills/pickle-sessions/SKILL.md) skill, so a change to it should change
   the skill too. The app can display documents from older logs when the server's file note
   matches the saved file metadata; upgrading does not discard offline history.
