@@ -4,7 +4,7 @@ use openpickle_api::kakao::KAKAO_REDIRECT_URI;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::register;
+pub use windows::{ForwardError, forward, listen, register};
 
 /// The URL scheme the Kakao redirect uses.
 pub fn scheme() -> &'static str {

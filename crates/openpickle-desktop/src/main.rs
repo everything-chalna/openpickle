@@ -16,6 +16,22 @@ fn main() {
         }
         return;
     }
+    // Windows starts a new process for each Kakao callback link. The pending sign-in lives in
+    // the instance already running, so a link is useful only there.
+    #[cfg(windows)]
+    if let Some(link) = std::env::args()
+        .nth(1)
+        .filter(|link| kakao_callback::is_callback(link))
+    {
+        match kakao_callback::forward(&link) {
+            Ok(()) => return,
+            Err(kakao_callback::ForwardError::NoInstance) => {}
+            Err(kakao_callback::ForwardError::Failed(error)) => {
+                eprintln!("Could not pass the Kakao callback to OpenPickle: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Started before GPUI so the cached conversation loads while the window is being created.
     let backend::Backend {
         commands,
@@ -34,6 +50,10 @@ fn main() {
     };
     let callback_commands = commands.clone();
     let (callbacks, mut callback_urls) = futures::channel::mpsc::unbounded();
+    #[cfg(windows)]
+    if let Err(error) = kakao_callback::listen(callbacks.clone()) {
+        eprintln!("OpenPickle cannot receive Kakao callbacks: {error}");
+    }
     let app = Application::new().with_assets(Assets);
     app.on_open_urls(move |urls| {
         for url in urls {
