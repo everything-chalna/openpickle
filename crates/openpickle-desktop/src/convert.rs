@@ -21,11 +21,16 @@ use crate::{
     },
 };
 
-/// The pictures and files a history item carries: what you sent (`attachments`), and what the
+/// The pictures and files a history item carries: what you sent (`attachments` for pictures,
+/// `files` for documents), and what the
 /// character put in its reply (`inline_images`, `inline_files`, whose values are attachment
 /// paths). The item's `image_meta` and `file_meta` say which is which.
 pub fn attachments(item: &HistoryItem) -> Vec<Attachment> {
-    let sent = item.attachments.iter().flatten();
+    let sent = item
+        .attachments
+        .iter()
+        .flatten()
+        .chain(item.files.iter().flatten());
     let images = item.inline_images.iter().flat_map(|images| images.values());
     let files = item.inline_files.iter().flat_map(|files| files.values());
     let mut paths: Vec<&String> = sent.chain(images).chain(files).collect();
@@ -336,7 +341,8 @@ pub(crate) fn message_with_reactions<'a>(
     card_state: Option<&CardState>,
     reactions: impl IntoIterator<Item = &'a Reaction>,
 ) -> Message {
-    let text = item.text.as_deref().unwrap_or_default();
+    let text = without_file_notes(item.text.as_deref().unwrap_or_default(), item);
+    let text = text.as_ref();
     let (side, parts) = match item.role.as_str() {
         "user" => (Side::Mine, bubbles(text, false)),
         "agent_request" => (
@@ -454,6 +460,22 @@ pub(crate) fn message_with_reactions<'a>(
             reactions: reaction_badges(item, reactions),
         },
     }
+}
+
+/// The text without the `[file attached: <path>]` line the server appends for each document in
+/// `files`; the document shows as a card instead.
+fn without_file_notes<'a>(text: &'a str, item: &HistoryItem) -> std::borrow::Cow<'a, str> {
+    let files = item.files.as_deref().unwrap_or_default();
+    let is_note = |line: &str| {
+        files
+            .iter()
+            .any(|path| line.trim() == format!("[file attached: {path}]"))
+    };
+    if !text.lines().any(is_note) {
+        return text.into();
+    }
+    let kept: Vec<&str> = text.lines().filter(|line| !is_note(line)).collect();
+    kept.join("\n").trim_end().to_owned().into()
 }
 
 pub(crate) fn quoted_reply(reply: &ReplyTo) -> Quote {
@@ -775,6 +797,51 @@ mod tests {
         assert!(files.contains(&("보고서.pdf", "PDF · 12 pages · 1.5 MB")));
         assert!(files.contains(&("표.xlsx", "XLSX · 20 KB")));
         assert!(listed.iter().all(|a| a.kind == AttachmentKind::File));
+    }
+
+    #[test]
+    fn a_sent_document_is_a_card_and_its_note_leaves_the_text() {
+        let path = "attachments/2026-12-04/테스트 문서-1a4d.pdf";
+        let sent = item(serde_json::json!({
+            "role": "user", "id": "u", "at": 1.0, "seq": 586,
+            "text": format!("이것도 봐줘\n[file attached: {path}]"),
+            "attachments": ["attachments/2026-12-04/pickle-test-b25d.png"],
+            "image_meta": {"attachments/2026-12-04/pickle-test-b25d.png": {"w": 8, "h": 8, "blurhash": ""}},
+            "files": [path],
+            "file_meta": {path: {"name": "테스트 문서-1a4d.pdf", "size": 193, "pages": 1}},
+        }));
+
+        let shown = message(&sent, None);
+
+        let [Part::Bubble(text), Part::Files(files)] = shown.parts.as_slice() else {
+            panic!("a bubble and the files");
+        };
+        assert_eq!(text.text, "이것도 봐줘");
+        let listed: Vec<(&str, AttachmentKind, &str)> = files
+            .items
+            .iter()
+            .map(|a| (a.name.as_str(), a.kind, a.detail.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("pickle-test-b25d.png", AttachmentKind::Picture, ""),
+                (
+                    "테스트 문서-1a4d.pdf",
+                    AttachmentKind::File,
+                    "PDF · 1 page · 193 B"
+                ),
+            ]
+        );
+
+        let only_note = item(serde_json::json!({
+            "role": "user", "id": "v", "at": 1.0, "seq": 587,
+            "text": format!("[file attached: {path}]"), "files": [path],
+        }));
+        assert!(matches!(
+            message(&only_note, None).parts.as_slice(),
+            [Part::Files(_)]
+        ));
     }
 
     #[test]
