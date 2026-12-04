@@ -132,6 +132,14 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// The chat screen, once signed in.
+    pub fn chat(&self) -> Option<Entity<ChatView>> {
+        match &self.screen {
+            Screen::Chat(chat) => Some(chat.clone()),
+            _ => None,
+        }
+    }
+
     pub fn new(
         commands: UnboundedSender<Command>,
         mut updates: UnboundedReceiver<Update>,
