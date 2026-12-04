@@ -8,6 +8,7 @@
 
 import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
+import { attachmentFile } from "../src/attachment.ts";
 import { PickleApiError, PickleClient, type ClientProfile } from "../src/client.ts";
 
 interface Flow {
@@ -17,6 +18,7 @@ interface Flow {
   query: string;
   headers: Map<string, string>;
   body: string;
+  bytes: Uint8Array<ArrayBuffer>;
   status: number;
   responseType: string;
   responseBody: Uint8Array<ArrayBuffer>;
@@ -28,6 +30,8 @@ interface Sent {
   query: string;
   headers: Map<string, string>;
   body: string;
+  /** A body sent as bytes rather than JSON text. */
+  bytes?: Uint8Array;
 }
 
 type Call = (client: PickleClient, flow: Flow, json: any, params: string[]) => Promise<unknown>;
@@ -64,11 +68,18 @@ const routes: [method: string, path: RegExp, call: Call][] = [
       inCall: j.in_call,
       context: j.context,
       replyTo: j.reply_to,
+      attachments: j.attachments,
     })],
   ["PUT", /^\/api\/rooms\/([^/]+)\/read$/, (c, _f, j, [room]) => c.markRead(room!, j.seq)],
   ["GET", /^\/api\/phone-calls\/([^/]+)$/, (c, _f, _j, [callId]) => c.getPhoneCall(callId!)],
   ["POST", /^\/api\/actions$/, (c, _f, j) =>
     c.endPhoneCall(j.payload.call_id, { actionId: j.action_id, inCall: j.in_call })],
+  ["POST", /^\/api\/attachments$/, (c, f) => {
+    const q = new URLSearchParams(f.query);
+    return c.uploadAttachment(attachmentFile(q.get("filename")!, f.bytes), q.get("upload_id")!);
+  }],
+  ["POST", /^\/api\/attachments\/pending$/, (c, _f, j) => c.registerPendingAttachment(j.ref, j.upload_id)],
+  ["DELETE", /^\/api\/attachments\/pending\/([^/]+)$/, (c, _f, _j, [uploadId]) => c.releasePendingAttachment(uploadId!)],
   ["GET", /^\/api\/attachments\/(.+)\/thumbnail$/, (c, _f, _j, [path]) => c.getAttachmentThumbnail(path!)],
   ["GET", /^\/api\/attachments\/(.+)$/, (c, _f, _j, [path]) => c.getAttachment(path!)],
   ["GET", /^\/api\/character$/, (c) => c.getCharacter()],
@@ -114,6 +125,7 @@ function readCapture(file: string): Flow[] {
       query: uri.search.slice(1),
       headers: headerMap(request.header),
       body: request.bodyData ? Buffer.from(request.bodyData, "base64").toString("utf8") : "",
+      bytes: new Uint8Array(Buffer.from(request.bodyData ?? "", "base64")),
       status: entry.response.status.code,
       responseType: responseHeaders.get("content-type") ?? "application/json",
       responseBody: new Uint8Array(Buffer.from(entry.response.bodyData ?? "", "base64")),
@@ -157,6 +169,7 @@ function clientFor(flow: Flow, json: any, sent: Sent[]): PickleClient {
         query: url.search.slice(1),
         headers: new Map(Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)])),
         body: typeof init?.body === "string" ? init.body : "",
+        bytes: init?.body instanceof Uint8Array ? init.body : undefined,
       });
       return new Response(flow.responseBody, { status: flow.status, headers: { "content-type": flow.responseType } });
     }) as typeof fetch,
@@ -170,8 +183,9 @@ function compare(flow: Flow, sent: Sent | undefined): string[] {
   if (sent.path !== flow.path) problems.push("path differs");
   if (sent.query !== flow.query) problems.push("query string differs");
   const parse = (text: string) => (text === "" ? undefined : JSON.parse(text));
-  const ours = parse(sent.body);
-  const recorded = parse(flow.body);
+  const ours = sent.bytes ? undefined : parse(sent.body);
+  const recorded = sent.bytes ? undefined : parse(flow.body);
+  if (sent.bytes && Buffer.compare(Buffer.from(sent.bytes), Buffer.from(flow.bytes)) !== 0) problems.push("raw body differs");
   if (!isDeepStrictEqual(ours, recorded)) {
     const keys = (value: unknown) =>
       value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).join(",") : typeof value;
@@ -214,13 +228,14 @@ function coversBody(flow: Flow, json: unknown): boolean {
 
 for (const flow of flows) {
   const route = routes.find(([method, path]) => method === flow.method && path.test(flow.path));
-  const json = route && flow.body ? JSON.parse(flow.body) : undefined;
+  const json = route && flow.body && flow.headers.get("content-type")?.startsWith("application/json") ? JSON.parse(flow.body) : undefined;
   const label = `${flow.method} ${flow.path
     .replace(/\/rooms\/[^/]+/, "/rooms/{room}")
     .replace(/\/phone-calls\/[^/]+/, "/phone-calls/{call_id}")
     .replace(/\/nodes\/[^/]{43}/, "/nodes/{node}")
+    .replace(/^\/api\/attachments\/pending\/.+$/, "/api/attachments/pending/{upload_id}")
     .replace(/^\/api\/attachments\/.+\/thumbnail$/, "/api/attachments/{path}/thumbnail")
-    .replace(/^\/api\/attachments\/(?!\{path\}).+$/, "/api/attachments/{path}")}`;
+    .replace(/^\/api\/attachments\/(?!\{path\}|pending).+$/, "/api/attachments/{path}")}`;
   if (!route || !coversBody(flow, json)) {
     uncovered.set(label, (uncovered.get(label) ?? 0) + 1);
     continue;

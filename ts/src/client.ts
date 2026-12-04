@@ -34,6 +34,7 @@ import type {
   SocialScope,
   SocialSnapshot,
   StatusOk,
+  AttachmentUploaded,
   SyncResponse,
   UiDefinitions,
 } from "./types.ts";
@@ -121,8 +122,8 @@ export interface RequestOptions {
   query?: Record<string, string | number | undefined> | URLSearchParams;
   /** Serialized as JSON. */
   body?: unknown;
-  /** A multipart form, sent as is; `fetch` sets its content type. Not combined with `body`. */
-  form?: FormData;
+  /** Bytes sent as they are, instead of `body`; set their Content-Type in `headers`. */
+  rawBody?: Uint8Array<ArrayBuffer>;
   headers?: Record<string, string>;
   /**
    * `bearer` (default): app identity headers and the bearer token. `app`: identity headers only.
@@ -342,9 +343,8 @@ export class PickleClient {
       context?: MessageContext;
       replyTo?: ReplyTo;
       /**
-       * References of files uploaded with `uploadAttachment`, sent as `attachments` when not empty.
-       * Unverified: history shows sent messages carrying `attachments` paths, but no captured send
-       * has carried any.
+       * Attachment paths of files uploaded with `uploadAttachment`, sent as `attachments` when not
+       * empty.
        */
       attachments?: string[];
     } = {},
@@ -368,14 +368,31 @@ export class PickleClient {
   }
 
   /**
-   * `POST /api/attachments/pending`, unverified (see `ATTACHMENT_UPLOAD_VERIFIED`): the path is in
-   * the iOS binary, which uploads with a multipart form. The part name `file` and the response,
-   * returned untyped, are assumptions until the request is captured.
+   * `POST /api/attachments?filename=&upload_id=`: uploads one file as the raw body, typed by its MIME
+   * type, with the resumable-upload headers iOS sends for a single complete upload. `uploadId` is a
+   * new UUID the app reuses to register and release the upload. The answer holds the attachment
+   * path (`attachments/<day>/<name>-<id>.<ext>`) a message refers to.
    */
-  uploadAttachment(file: AttachmentFile): Promise<Record<string, unknown>> {
-    const form = new FormData();
-    form.append("file", new Blob([file.bytes], { type: file.mimeType }), file.name);
-    return this.request("POST", "/api/attachments/pending", { form });
+  uploadAttachment(file: AttachmentFile, uploadId: string): Promise<AttachmentUploaded> {
+    return this.request("POST", "/api/attachments", {
+      query: { filename: file.name, upload_id: uploadId },
+      rawBody: file.bytes,
+      headers: { "Content-Type": file.mimeType, "Upload-Draft-Interop-Version": "6", "Upload-Complete": "?1" },
+      auth: "token",
+    });
+  }
+
+  /** `POST /api/attachments/pending`: records an uploaded file as waiting in the composer. */
+  registerPendingAttachment(ref: string, uploadId: string): Promise<StatusOk> {
+    return this.request("POST", "/api/attachments/pending", { body: { ref, upload_id: uploadId }, auth: "token" });
+  }
+
+  /**
+   * `DELETE /api/attachments/pending/{upload_id}`: releases a pending upload. The app calls it right
+   * before sending the message that carries the file.
+   */
+  releasePendingAttachment(uploadId: string): Promise<StatusOk> {
+    return this.request("DELETE", `/api/attachments/pending/${encodeURIComponent(uploadId)}`, { auth: "token" });
   }
 
   /** `PUT /api/rooms/{room}/read`: moves this device's read cursor. */
@@ -633,7 +650,7 @@ export class PickleClient {
     const query = queryString(options.query);
     const separator = query === "" ? "" : path.includes("?") ? "&" : "?";
     const url = this.baseUrl + path + separator + query;
-    const body = options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
+    const body = options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
     const { signal } = options;
     const execute = async (token?: string) => {
       signal?.throwIfAborted();

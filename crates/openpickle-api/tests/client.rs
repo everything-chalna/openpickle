@@ -745,31 +745,70 @@ async fn kakao_and_sms_issue_the_same_session_without_bearer_or_app_proof() {
 }
 
 #[tokio::test]
-async fn upload_attachment_posts_one_multipart_part_with_the_file() {
-    let server = MockServer::start(|_| Reply::json(200, r#"{"id":"p1"}"#)).await;
+async fn uploads_register_and_release_an_attachment_as_the_app_does() {
+    let server = MockServer::start(|request| match request.path.as_str() {
+        "/api/attachments" => Reply::json(
+            200,
+            r#"{"status":"ok","ref":"attachments/2026-12-04/photo-test-0f1e.jpg"}"#,
+        ),
+        _ => Reply::json(200, r#"{"status":"ok"}"#),
+    })
+    .await;
     let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
-    let file = AttachmentFile::new("봄 \"소풍\".png", b"PNG".to_vec()).unwrap();
+    let file = AttachmentFile::new("봄 소풍.jpg", b"JPEG".to_vec()).unwrap();
 
-    let answer = pickle.upload_attachment(&file).await.unwrap();
+    let uploaded = pickle.upload_attachment(&file, "u-1").await.unwrap();
+    pickle
+        .register_pending_attachment(&uploaded.reference, "u-1")
+        .await
+        .unwrap();
+    pickle.release_pending_attachment("u-1").await.unwrap();
 
-    assert_eq!(answer["id"], "p1");
-    let request = &server.take()[0];
     assert_eq!(
-        (request.method.as_str(), request.path.as_str()),
+        uploaded.reference,
+        "attachments/2026-12-04/photo-test-0f1e.jpg"
+    );
+    let [upload, pending, release] = &server.take()[..] else {
+        panic!("three requests");
+    };
+    assert_eq!(
+        (
+            upload.method.as_str(),
+            upload.path.as_str(),
+            upload.query.as_str()
+        ),
+        (
+            "POST",
+            "/api/attachments",
+            "filename=%EB%B4%84%20%EC%86%8C%ED%92%8D.jpg&upload_id=u-1"
+        )
+    );
+    assert_eq!(upload.body, b"JPEG");
+    assert_eq!(upload.header("content-type"), Some("image/jpeg"));
+    assert_eq!(upload.header("upload-complete"), Some("?1"));
+    assert_eq!(upload.header("upload-draft-interop-version"), Some("6"));
+    assert_eq!(
+        upload.header("authorization"),
+        Some("Bearer synthetic-token")
+    );
+    assert_eq!(upload.header("x-client-version"), None);
+
+    assert_eq!(
+        (pending.method.as_str(), pending.path.as_str()),
         ("POST", "/api/attachments/pending")
     );
     assert_eq!(
-        request.header("authorization"),
-        Some("Bearer synthetic-token")
+        serde_json::from_slice::<serde_json::Value>(&pending.body).unwrap(),
+        serde_json::json!({ "ref": "attachments/2026-12-04/photo-test-0f1e.jpg", "upload_id": "u-1" })
     );
-    let content_type = request.header("content-type").unwrap();
-    let boundary = content_type
-        .strip_prefix("multipart/form-data; boundary=")
-        .unwrap();
-    let expected = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"봄 _소풍_.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--{boundary}--\r\n"
+    assert_eq!(
+        (
+            release.method.as_str(),
+            release.path.as_str(),
+            release.body.len()
+        ),
+        ("DELETE", "/api/attachments/pending/u-1", 0)
     );
-    assert_eq!(String::from_utf8(request.body.clone()).unwrap(), expected);
 }
 
 #[tokio::test]

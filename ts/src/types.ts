@@ -11,6 +11,13 @@ export interface StatusOk {
   status: "ok";
 }
 
+/** The answer to `uploadAttachment`. */
+export interface AttachmentUploaded {
+  status: "ok";
+  /** The attachment path a message refers to: `attachments/<day>/<name>-<id>.<ext>`. */
+  ref: string;
+}
+
 export interface ApiErrorBody {
   /** Machine-readable reason, e.g. `location_disabled`, or `token_expired` (seen on a live probe). */
   detail: string;

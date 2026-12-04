@@ -1,16 +1,7 @@
 //! Local files to send as message attachments, and the limits the clients check before
 //! uploading. See `docs/file-attachments.md`.
-//!
-//! The upload request itself has not been captured from the iOS app yet:
-//! [`ATTACHMENT_UPLOAD_VERIFIED`] stays `false` until it is, and apps must not send a guessed
-//! upload to the live server while it is.
 
 use std::fmt;
-
-/// Whether [`PickleClient::upload_attachment`](crate::PickleClient::upload_attachment) matches
-/// captured iOS traffic. It does not yet: the path comes from the iOS binary, the body shape is
-/// assumed.
-pub const ATTACHMENT_UPLOAD_VERIFIED: bool = false;
 
 /// Files one message may carry. Assumed: the iOS queue has a `queue_limit` whose value is unknown.
 pub const MAX_ATTACHMENTS: usize = 10;

@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
 use mock_server::{MockServer, Recorded, Reply};
+use openpickle_api::attachment::AttachmentFile;
 use openpickle_api::{
     ClientOptions, ClientProfile, Credentials, EndPhoneCallOptions, Error, LogStoreListingsRequest,
     MessageContext, PermissionSnapshot, PickleClient, PickleEvent, ReplyTo, SendMessageOptions,
@@ -154,6 +155,12 @@ fn decode_segment(segment: &str) -> String {
 
 /// The endpoint label: path with private resource ids replaced.
 fn label(flow: &Flow) -> String {
+    if flow.path == "/api/attachments/pending" {
+        return format!("{} /api/attachments/pending", flow.method);
+    }
+    if flow.path.starts_with("/api/attachments/pending/") {
+        return format!("{} /api/attachments/pending/{{upload_id}}", flow.method);
+    }
     if flow.path.starts_with("/api/attachments/") {
         let thumbnail = if flow.path.ends_with("/thumbnail") {
             "/thumbnail"
@@ -309,6 +316,19 @@ async fn call(client: &PickleClient, flow: &Flow, json: &Value) -> Option<Result
                     .await,
             )
         }
+        ("POST", ["", "api", "attachments"]) => {
+            let file = AttachmentFile::new(q("filename"), flow.body.clone())
+                .expect("the recorded file passes the attachment checks");
+            done(client.upload_attachment(&file, &q("upload_id")).await)
+        }
+        ("POST", ["", "api", "attachments", "pending"]) => done(
+            client
+                .register_pending_attachment(&s("ref"), &s("upload_id"))
+                .await,
+        ),
+        ("DELETE", ["", "api", "attachments", "pending", upload_id]) => {
+            done(client.release_pending_attachment(upload_id).await)
+        }
         ("POST", ["", "api", "rooms", room, "messages"]) => {
             let options = SendMessageOptions {
                 client_msg_id: Some(s("client_msg_id")),
@@ -462,6 +482,9 @@ fn compare(flow: &Flow, sent: &[Recorded]) -> Vec<String> {
     let parse =
         |body: &[u8]| (!body.is_empty()).then(|| serde_json::from_slice::<Value>(body).ok());
     let (ours, theirs) = (parse(&sent.body), parse(&flow.body));
+    if matches!((&ours, &theirs), (Some(None), Some(None))) && sent.body != flow.body {
+        problems.push("raw body differs".into());
+    }
     if ours != theirs {
         let keys = |v: &Option<Option<Value>>| match v {
             Some(Some(Value::Object(map))) => map.keys().cloned().collect::<Vec<_>>().join(","),

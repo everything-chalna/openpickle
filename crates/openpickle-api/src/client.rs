@@ -242,9 +242,8 @@ pub struct SendMessageOptions {
     pub context: Option<MessageContext>,
     /// The quoted message part. The outbound `reply_to` field is inferred from stored history.
     pub reply_to: Option<ReplyTo>,
-    /// References of files uploaded with [`PickleClient::upload_attachment`], sent as
-    /// `attachments` when not empty. Unverified: history shows sent messages carrying
-    /// `attachments` paths, but no captured send has carried any.
+    /// Attachment paths of files uploaded with [`PickleClient::upload_attachment`], sent as
+    /// `attachments` when not empty.
     pub attachments: Vec<String>,
 }
 
@@ -707,43 +706,52 @@ impl PickleClient {
         Ok(response)
     }
 
-    /// `POST /api/attachments/pending`, unverified (see
-    /// [`ATTACHMENT_UPLOAD_VERIFIED`](crate::attachment::ATTACHMENT_UPLOAD_VERIFIED)): the path
-    /// is in the iOS binary, which uploads with a multipart form. The part name `file` and the
-    /// response, returned untyped, are assumptions until the request is captured.
-    pub async fn upload_attachment(&self, file: &AttachmentFile) -> Result<JsonObject> {
-        const PATH: &str = "/api/attachments/pending";
-        let boundary = format!("openpickle-{}", uuid::Uuid::new_v4().simple());
-        let file_name: String = file
-            .name()
-            .chars()
-            .map(|c| {
-                if matches!(c, '"' | '\r' | '\n') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let mut body = format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {}\r\n\r\n",
-            file.mime_type()
-        )
-        .into_bytes();
-        body.extend_from_slice(file.bytes());
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    /// `POST /api/attachments?filename=&upload_id=`: uploads one file as the raw body, typed by
+    /// its MIME type, with the resumable-upload headers iOS sends for a single complete upload.
+    /// `upload_id` is a new UUID the app reuses to register and release the upload. The answer
+    /// holds the attachment path (`attachments/<day>/<name>-<id>.<ext>`) a message refers to.
+    pub async fn upload_attachment(
+        &self,
+        file: &AttachmentFile,
+        upload_id: &str,
+    ) -> Result<AttachmentUploaded> {
+        const PATH: &str = "/api/attachments";
         let options = RequestOptions {
-            body: Some(body),
+            body: Some(file.bytes().to_vec()),
             ..RequestOptions::default()
         }
-        .header(
-            "content-type",
-            &format!("multipart/form-data; boundary={boundary}"),
-        )?;
+        .query("filename", file.name())
+        .query("upload_id", upload_id)
+        .auth(Auth::BearerOnly)
+        .header("content-type", file.mime_type())?
+        .header("upload-draft-interop-version", "6")?
+        .header("upload-complete", "?1")?;
         let response = self
             .dispatch(Method::POST, PATH, options, Some(UPLOAD_TIMEOUT))
             .await?;
         parse_response(Method::POST, PATH, response).await
+    }
+
+    /// `POST /api/attachments/pending`: records an uploaded file as waiting in the composer.
+    pub async fn register_pending_attachment(
+        &self,
+        reference: &str,
+        upload_id: &str,
+    ) -> Result<StatusOk> {
+        let body = json!({ "ref": reference, "upload_id": upload_id });
+        let options = RequestOptions::default()
+            .json(&body)?
+            .auth(Auth::BearerOnly);
+        self.request(Method::POST, "/api/attachments/pending", options)
+            .await
+    }
+
+    /// `DELETE /api/attachments/pending/{upload_id}`: releases a pending upload. The app calls it
+    /// right before sending the message that carries the file.
+    pub async fn release_pending_attachment(&self, upload_id: &str) -> Result<StatusOk> {
+        let path = format!("/api/attachments/pending/{}", encode_component(upload_id));
+        let options = RequestOptions::default().auth(Auth::BearerOnly);
+        self.request(Method::DELETE, &path, options).await
     }
 
     /// `PUT /api/rooms/{room}/read`: moves this device's read cursor.

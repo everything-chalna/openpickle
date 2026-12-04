@@ -18,6 +18,15 @@ pub struct StatusOk {
     pub status: String,
 }
 
+/// The answer to [`PickleClient::upload_attachment`](crate::PickleClient::upload_attachment).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachmentUploaded {
+    pub status: String,
+    /// The attachment path a message refers to: `attachments/<day>/<name>-<id>.<ext>`.
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApiErrorBody {
     /// Machine-readable reason, e.g. `location_disabled` or `token_expired`.

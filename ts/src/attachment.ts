@@ -1,13 +1,6 @@
 // Local files to send as message attachments, and the limits checked before uploading.
 // See docs/file-attachments.md. Mirrors crates/openpickle-api/src/attachment.rs.
 
-/**
- * Whether `PickleClient.uploadAttachment` matches captured iOS traffic. It does not yet: the path
- * comes from the iOS binary, the body shape is assumed. Apps must not send a guessed upload to the
- * live server while this is false.
- */
-export const ATTACHMENT_UPLOAD_VERIFIED = false;
-
 /** Files one message may carry. Assumed: the iOS queue has a `queue_limit` whose value is unknown. */
 export const MAX_ATTACHMENTS = 10;
 

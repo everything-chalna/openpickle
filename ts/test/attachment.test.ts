@@ -25,23 +25,44 @@ test("empty, oversized and unknown files are rejected by name", () => {
   expect(() => attachmentFile("a.exe", new Uint8Array([1]))).toThrow(new AttachmentRejected("a.exe: this file type cannot be attached"));
 });
 
-test("uploadAttachment posts one multipart part with the file", async () => {
-  const { calls, fetch } = recorder('{"id":"p1"}');
+test("uploads, registers and releases an attachment as the app does", async () => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const body = new URL(url).pathname === "/api/attachments"
+      ? '{"status":"ok","ref":"attachments/2026-12-04/photo-test-0f1e.jpg"}'
+      : '{"status":"ok"}';
+    return new Response(body, { headers: { "content-type": "application/json" } });
+  }) as unknown as typeof globalThis.fetch;
   const pickle = new PickleClient({ accessToken: "t", fetch });
-  const answer = await pickle.uploadAttachment(attachmentFile("봄 소풍.png", new TextEncoder().encode("PNG")));
-  expect(answer).toEqual({ id: "p1" });
-  const [call] = calls;
-  expect(new URL(call!.url).pathname).toBe("/api/attachments/pending");
-  expect(call!.init.method).toBe("POST");
-  const headers = call!.init.headers as Record<string, string>;
+
+  const uploaded = await pickle.uploadAttachment(attachmentFile("봄 소풍.jpg", new TextEncoder().encode("JPEG")), "u-1");
+  await pickle.registerPendingAttachment(uploaded.ref, "u-1");
+  await pickle.releasePendingAttachment("u-1");
+
+  expect(uploaded.ref).toBe("attachments/2026-12-04/photo-test-0f1e.jpg");
+  const [upload, pending, release] = calls;
+  const url = new URL(upload!.url);
+  expect([upload!.init.method, url.pathname, url.search]).toEqual([
+    "POST",
+    "/api/attachments",
+    "?filename=%EB%B4%84%20%EC%86%8C%ED%92%8D.jpg&upload_id=u-1",
+  ]);
+  expect(new TextDecoder().decode(upload!.init.body as Uint8Array)).toBe("JPEG");
+  const headers = upload!.init.headers as Record<string, string>;
+  expect(headers["Content-Type"]).toBe("image/jpeg");
+  expect(headers["Upload-Complete"]).toBe("?1");
+  expect(headers["Upload-Draft-Interop-Version"]).toBe("6");
   expect(headers.Authorization).toBe("Bearer t");
-  expect(Object.keys(headers).some((name) => name.toLowerCase() === "content-type")).toBe(false);
-  const form = call!.init.body as FormData;
-  const part = form.get("file") as File;
-  expect([...form.keys()]).toEqual(["file"]);
-  expect(part.name).toBe("봄 소풍.png");
-  expect(part.type).toBe("image/png");
-  expect(await part.text()).toBe("PNG");
+  expect(headers["X-Client-Version"]).toBeUndefined();
+
+  expect([pending!.init.method, new URL(pending!.url).pathname]).toEqual(["POST", "/api/attachments/pending"]);
+  expect(JSON.parse(String(pending!.init.body))).toEqual({ ref: "attachments/2026-12-04/photo-test-0f1e.jpg", upload_id: "u-1" });
+  expect([release!.init.method, new URL(release!.url).pathname, release!.init.body]).toEqual([
+    "DELETE",
+    "/api/attachments/pending/u-1",
+    undefined,
+  ]);
 });
 
 test("sendMessage sends attachments only when there are some", async () => {
