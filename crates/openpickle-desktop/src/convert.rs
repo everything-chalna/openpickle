@@ -75,7 +75,7 @@ fn is_picture_name(name: &str) -> bool {
 }
 
 /// `PDF · 12 pages · 1.2 MB`.
-fn file_detail(file: &FileMeta) -> String {
+pub(crate) fn file_detail(file: &FileMeta) -> String {
     let mut detail = Vec::new();
     if let Some((_, extension)) = file.name.rsplit_once('.') {
         detail.push(extension.to_ascii_uppercase());

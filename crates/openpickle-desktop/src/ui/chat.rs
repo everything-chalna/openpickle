@@ -10,18 +10,18 @@ use std::{
 use chrono::{DateTime, Local};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    ImageSource, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, SharedString, Subscription, Task, Window, anchored, deferred,
-    div, list, point, prelude::*, px,
+    Image, ImageFormat, ImageSource, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, SharedString,
+    Subscription, Task, Window, anchored, deferred, div, img, list, point, prelude::*, px,
 };
 
 use openpickle_api::{
-    PhoneCallTranscript, ReplyTo,
+    FileMeta, PhoneCallTranscript, ReplyTo,
     attachment::{AttachmentFile, AttachmentRejected, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS},
 };
 
 use crate::{
-    convert::quoted_reply,
+    convert::{file_detail, quoted_reply},
     model::{AttachmentKind, Message, Part, Row, RowKind, append_message_rows},
     protocol::HandoffCard,
     theme,
@@ -79,7 +79,7 @@ pub struct ChatView {
     input: Entity<TextInput>,
     reply_to: Option<Arc<ReplyTo>>,
     /// Files picked or dropped for the next message.
-    attachments: Vec<AttachmentFile>,
+    attachments: Vec<Picked>,
     /// Why the last file was not added, or why the files cannot be sent.
     attachment_notice: Option<SharedString>,
     can_send: bool,
@@ -463,7 +463,10 @@ impl ChatView {
             cx.emit(ChatEvent::Send {
                 text: text.trim().to_owned(),
                 reply_to: self.reply_to.take(),
-                files: std::mem::take(&mut self.attachments),
+                files: std::mem::take(&mut self.attachments)
+                    .into_iter()
+                    .map(|picked| picked.file)
+                    .collect(),
             });
         }
     }
@@ -498,8 +501,8 @@ impl ChatView {
                 break;
             }
             match read_attachment(&path) {
-                Ok(file) if self.attachments.contains(&file) => {}
-                Ok(file) => self.attachments.push(file),
+                Ok(file) if self.attachments.iter().any(|picked| picked.file == file) => {}
+                Ok(file) => self.attachments.push(Picked::new(file)),
                 Err(reason) => self.attachment_notice = Some(reason.into()),
             }
         }
@@ -746,28 +749,59 @@ impl ChatView {
     }
 
     fn attachment_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chips = self.attachments.iter().enumerate().map(|(index, file)| {
+        let chips = self.attachments.iter().enumerate().map(|(index, picked)| {
+            let preview = match &picked.picture {
+                Some(picture) => img(ImageSource::Image(picture.clone()))
+                    .size(px(28.))
+                    .rounded(px(6.))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
+                    .size(px(28.))
+                    .rounded(px(6.))
+                    .bg(theme::alpha(0xffffff, 0.08))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("file-text", 15., theme::TEXT_MUTED))
+                    .into_any_element(),
+            };
+            let labels = div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .line_height(px(15.))
+                        .child(picked.file.name().to_owned()),
+                )
+                .when(picked.picture.is_none(), |labels| {
+                    labels.child(
+                        div()
+                            .truncate()
+                            .text_size(px(10.))
+                            .line_height(px(13.))
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(picked.detail.clone()),
+                    )
+                });
             div()
                 .id(("attachment", index))
                 .flex_shrink()
-                .min_w(px(64.))
-                .max_w(px(180.))
-                .h(px(30.))
-                .pl(px(10.))
+                .min_w(px(100.))
+                .max_w(px(190.))
+                .h(px(36.))
+                .pl(px(4.))
                 .pr(px(4.))
-                .gap(px(4.))
+                .gap(px(6.))
                 .flex()
                 .items_center()
-                .rounded_full()
+                .rounded(px(10.))
                 .bg(theme::color(theme::CHROME_SELECTED))
-                .child(icon("file-text", 14., theme::TEXT_MUTED))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .child(file.name().to_owned()),
-                )
+                .child(div().flex_none().child(preview))
+                .child(labels)
                 .child(
                     div()
                         .id(("remove-attachment", index))
@@ -913,6 +947,40 @@ impl ChatView {
 
 const REPLY_STRIP_HEIGHT: Pixels = px(46.);
 const BOTTOM_BAR_GAP: Pixels = px(10.);
+
+/// A file waiting in the composer: what is sent, and how its chip shows it.
+struct Picked {
+    file: AttachmentFile,
+    /// The picture itself, when it is one GPUI can draw; HEIC is not.
+    picture: Option<Arc<Image>>,
+    /// `PDF · 193 B` for a file that is not drawn.
+    detail: SharedString,
+}
+
+impl Picked {
+    fn new(file: AttachmentFile) -> Self {
+        let format = match file.mime_type() {
+            "image/png" => Some(ImageFormat::Png),
+            "image/jpeg" => Some(ImageFormat::Jpeg),
+            "image/gif" => Some(ImageFormat::Gif),
+            "image/webp" => Some(ImageFormat::Webp),
+            _ => None,
+        };
+        let picture =
+            format.map(|format| Arc::new(Image::from_bytes(format, file.bytes().to_vec())));
+        let detail = file_detail(&FileMeta {
+            name: file.name().to_owned(),
+            size: i64::try_from(file.bytes().len()).unwrap_or(i64::MAX),
+            pages: None,
+        })
+        .into();
+        Self {
+            file,
+            picture,
+            detail,
+        }
+    }
+}
 
 /// The bar's height with `strips` strips (a reply, the attached files) above the composer.
 fn bottom_bar_height(strips: usize) -> Pixels {
@@ -1648,8 +1716,14 @@ mod tests {
         view.update(cx, |view, cx| {
             view.switch_room(true, "이거 봐줘", cx);
             view.add_files(vec![note.clone(), program.clone(), note.clone()], cx);
-            let names: Vec<&str> = view.attachments.iter().map(|file| file.name()).collect();
+            let names: Vec<&str> = view
+                .attachments
+                .iter()
+                .map(|picked| picked.file.name())
+                .collect();
             assert_eq!(names, ["메모.txt"]);
+            assert!(view.attachments[0].picture.is_none());
+            assert_eq!(view.attachments[0].detail.as_ref(), "TXT · 5 B");
             assert_eq!(
                 view.attachment_notice
                     .as_ref()
@@ -1661,6 +1735,7 @@ mod tests {
             view.send(&input, cx);
             assert_eq!(view.strips(), 0);
             view.add_files(vec![photo.clone()], cx);
+            assert!(view.attachments[0].picture.is_some());
             view.send(&input, cx);
         });
         assert_eq!(
