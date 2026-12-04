@@ -414,8 +414,28 @@ struct HistoryLog {
 }
 
 impl HistoryLog {
+    /// Raised when the app starts reading a field that logs written by earlier versions left
+    /// out, such as the `files` of a sent document. A log without the current format beside
+    /// it is dropped, and the room's history is read again from the start. The log keeps its
+    /// name, which the `pickle-sessions` skill reads.
+    const FORMAT: u32 = 2;
+
     fn new(store: &Store, room_id: &str) -> Self {
         let name = format!("room-{room_id}.jsonl");
+        let format_name = format!("{name}.format");
+        if store.cached::<u32>(&format_name) != Some(Self::FORMAT) {
+            let dropped = [name.clone(), Self::archive_rescan_name(&name)]
+                .iter()
+                .all(
+                    |stale| match std::fs::remove_file(store.cache_path(stale)) {
+                        Ok(()) => true,
+                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    },
+                );
+            if dropped {
+                store.cache(&format_name, &Self::FORMAT).ok();
+            }
+        }
         let archive_rescan = store
             .cached(&Self::archive_rescan_name(&name))
             .unwrap_or(false);
@@ -3923,6 +3943,9 @@ mod tests {
             store.save_session(&previous).unwrap();
             store.cache("room.json", &"previous-room").unwrap();
             store
+                .cache("room-previous-room.jsonl.format", &HistoryLog::FORMAT)
+                .unwrap();
+            store
                 .cache(
                     "identity.json",
                     &Identity {
@@ -4231,6 +4254,9 @@ mod tests {
         let server = HistoryServer::start();
         let (mut live, _) = fixture_live("repair-archive", &server);
         let path = live.store.cache_path("room-primary.jsonl");
+        live.store
+            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
+            .unwrap();
         std::fs::write(
             path,
             b"{\"t\":\"synced\",\"v\":30}\ninvalid archived row\n{\"t\":\"item\",\"v\":{\"id\":\"older\",\"role\":\"assistant\",\"seq\":5,\"at\":1.0}}\n",
@@ -4271,6 +4297,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::at(root).unwrap();
         let path = store.cache_path("room-primary.jsonl");
+        store
+            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
+            .unwrap();
         let prefix = b"{\"t\":\"synced\",\"v\":7}\n";
         std::fs::write(&path, [prefix.as_slice(), b"{\"t\":\"item\""].concat()).unwrap();
 
@@ -4282,6 +4311,31 @@ mod tests {
     }
 
     #[test]
+    fn a_log_from_an_earlier_format_is_dropped_and_read_again() {
+        let root = std::env::temp_dir().join(format!(
+            "openpickle-test-history-old-format-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::at(root).unwrap();
+        let path = store.cache_path("room-primary.jsonl");
+        std::fs::write(&path, b"{\"t\":\"synced\",\"v\":586}\n").unwrap();
+        store
+            .cache("room-primary.jsonl.archive-rescan", &true)
+            .unwrap();
+
+        let loaded = Conversation::load(&store, "primary");
+        assert_eq!(loaded.synced, 0);
+        assert!(
+            !store
+                .cache_path("room-primary.jsonl.archive-rescan")
+                .exists()
+        );
+        loaded.log.unwrap().append(&[Record::Synced(7)]);
+        assert_eq!(Conversation::load(&store, "primary").synced, 7);
+    }
+
+    #[test]
     fn a_failed_repair_neither_alters_the_log_nor_allows_new_checkpoints() {
         let root = std::env::temp_dir().join(format!(
             "openpickle-test-history-repair-failure-{}",
@@ -4290,6 +4344,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::at(root).unwrap();
         let path = store.cache_path("room-primary.jsonl");
+        store
+            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
+            .unwrap();
         let data = b"{\"t\":\"synced\",\"v\":1}\ninvalid\n{\"t\":\"synced\",\"v\":3}\n";
         std::fs::write(&path, data).unwrap();
         let temporary = path.with_extension("repair");
