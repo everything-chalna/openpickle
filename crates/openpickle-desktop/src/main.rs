@@ -10,11 +10,7 @@ actions!(openpickle, [Quit]);
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--kakao-login") {
-        if let Err(error) = kakao_login::run() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
+        std::process::exit(kakao_login::run());
     }
     // Windows starts a new process for each Kakao callback link. The pending sign-in lives in
     // the instance already running, so a link is useful only there.

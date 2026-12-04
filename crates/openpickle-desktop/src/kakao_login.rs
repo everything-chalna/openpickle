@@ -2,7 +2,42 @@
 use openpickle_api::{ClientOptions, KakaoLoginOutcome, PickleClient, kakao::KakaoConfig};
 use openpickle_desktop::store::{Session, Store};
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Signs in from a terminal and returns the exit code.
+pub fn run() -> i32 {
+    #[cfg(windows)]
+    let opened_console = open_console();
+    let code = match sign_in() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    };
+    #[cfg(windows)]
+    if opened_console {
+        eprintln!("Press Enter to close this window.");
+        std::io::stdin().read_line(&mut String::new()).ok();
+    }
+    code
+}
+
+/// The Windows program has no console of its own, so started from Explorer, a shortcut or
+/// PowerShell it would print the URL nowhere and read an empty line. Opens one unless a
+/// console or redirected input is already there.
+#[cfg(windows)]
+fn open_console() -> bool {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType},
+        System::Console::{AllocConsole, GetConsoleWindow, GetStdHandle, STD_INPUT_HANDLE},
+    };
+    let redirected = matches!(
+        unsafe { GetFileType(GetStdHandle(STD_INPUT_HANDLE)) },
+        FILE_TYPE_DISK | FILE_TYPE_PIPE
+    );
+    !redirected && unsafe { GetConsoleWindow() }.is_null() && unsafe { AllocConsole() } != 0
+}
+
+fn sign_in() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open()?;
     let _claim = store
         .claim()?
