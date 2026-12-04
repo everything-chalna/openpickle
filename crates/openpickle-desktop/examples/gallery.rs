@@ -17,7 +17,8 @@
 //! messages: the menu, and a search that looks through them (Cmd-F).
 //!
 //! Further arguments are played into the window as steps, so a flow can be looked at without
-//! the real keyboard: `key:<keystroke>`, `type:<text>` and `wait:<ms>`. `shot:<file>` saves the
+//! the real keyboard: `key:<keystroke>`, `type:<text>` and `wait:<ms>`. `attach:<file>` adds a file
+//! to the chat composer as the picker or a drop would. `shot:<file>` saves the
 //! window as a PNG, which needs no Screen Recording permission. `float` keeps the window above
 //! the others and leaves the keyboard focus where it is. For example:
 //!
@@ -433,6 +434,13 @@ fn play(step: &str, window: &mut Window, cx: &mut App) {
                 };
                 window.dispatch_keystroke(keystroke, cx);
             }
+        }
+        "attach" => {
+            let chat = window
+                .root::<ChatView>()
+                .flatten()
+                .expect("the chat screen alone");
+            chat.update(cx, |chat, cx| chat.add_files(vec![value.into()], cx));
         }
         "shot" => shoot(value, window),
         _ => panic!("unknown step {step}"),
