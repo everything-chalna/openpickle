@@ -37,7 +37,7 @@ fn main() {
         Ok(backend) => backend,
         Err(backend::StartError::AlreadyRunning) => {
             eprintln!("OpenPickle is already running.");
-            return;
+            std::process::exit(1);
         }
         Err(backend::StartError::Store(error)) => {
             eprintln!("OpenPickle cannot use its data folder: {error}");
