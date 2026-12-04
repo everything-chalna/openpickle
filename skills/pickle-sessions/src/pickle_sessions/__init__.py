@@ -131,18 +131,21 @@ def _message(item: dict) -> tuple[str, Message]:
         raise ValueError("invalid message timestamp")
     at = float(seconds)
     datetime.fromtimestamp(at)  # Reject timestamps the local platform cannot render.
-    attachments = item.get("attachments")
-    if attachments is not None and (
-        not isinstance(attachments, list) or not all(isinstance(path, str) for path in attachments)
-    ):
-        raise ValueError("invalid attachments")
+    attachments = set()
+    for field in ("attachments", "files"):
+        paths = item.get(field)
+        if paths is None:
+            continue
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError(f"invalid {field}")
+        attachments.update(paths)
     text = _body(item, role)
     # Python's JSON decoder accepts lone surrogate escapes, which UTF-8 output cannot render.
     item_id.encode()
     role.encode()
     text.encode()
     return item_id, Message(
-        seq=seq, at=at, role=role, text=text, attachments=len(attachments) if attachments else 0,
+        seq=seq, at=at, role=role, text=text, attachments=len(attachments),
     )
 
 
