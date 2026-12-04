@@ -4,7 +4,6 @@
 //! Launch order is what makes the app feel instant: the cached conversation goes to the UI
 //! first, and only then does the network get asked for what is new.
 
-use openpickle_api::attachment::AttachmentFile;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -19,8 +18,8 @@ use std::{
 use futures::{Stream, StreamExt, channel::mpsc::UnboundedSender as Updates};
 use openpickle_api::{
     ALL_SOCIAL_SCOPES, CardState, ClientOptions, Credentials, Error, ExploreSectionsScreen,
-    HistoryItem, KakaoLoginOutcome, LoginSession, LoginSessionRefresh, MessageContext,
-    PickleClient, PickleEvent, Reaction, ReplyTo, SendMessageOptions, SocialSnapshot,
+    HistoryItem, KakaoLoginOutcome, LoginSession, LoginSessionRefresh, PickleClient, PickleEvent,
+    Reaction, ReplyTo, SocialSnapshot,
     events::{ChatEvent, RoomEvent},
 };
 use serde::{Deserialize, Serialize};
@@ -39,9 +38,14 @@ use crate::{
 };
 
 mod attachment_downloads;
+#[cfg(test)]
+#[path = "../../openpickle-api/tests/mock_server/mod.rs"]
+mod attachment_server;
+mod attachment_uploads;
 mod search;
 
 use attachment_downloads::{DownloadKey, OriginalDownloads};
+use attachment_uploads::{Outgoing, Upload};
 use search::{SearchJob, SearchReads};
 
 type EventStream = Pin<Box<dyn Stream<Item = openpickle_api::Result<PickleEvent>> + Send>>;
@@ -1000,7 +1004,13 @@ async fn conversation_loop(
     let mut opened_at = Instant::now();
     let mut backoff = Backoff::default();
     let mut search = SearchReads::default();
+    let mut upload: Option<Upload> = None;
     loop {
+        if let Some(upload) = &mut upload
+            && let Some(reason) = live.message_block_reason(&upload.message)
+        {
+            upload.cancel(reason);
+        }
         search.start_next(
             &live.client,
             live.search_room(),
@@ -1022,16 +1032,31 @@ async fn conversation_loop(
             .min();
         let reconcile_at = live.reconcile_at();
         tokio::select! {
+            // Consume queued sign-out and room changes before committing a prepared upload.
+            biased;
             command = commands.recv() => match command {
                 None | Some(Command::Quit) => {
+                    if let Some(upload) = upload.take() {
+                        upload.stop().await;
+                    }
                     // Background reads can have started a rotation. Keep the store alive until
                     // it finishes, and stop their queued clones from starting another one.
                     let _ = live.client.close_login_session().await;
                     return Ended::Closed;
                 }
-                Some(Command::SignOut) => return Ended::SignedOut,
+                Some(Command::SignOut) => {
+                    if let Some(upload) = upload.take() {
+                        upload.stop().await;
+                    }
+                    return Ended::SignedOut;
+                }
                 Some(Command::Send { room_id, id, text, offer, reply_to, files }) => {
-                    let sync_failure = if room_id == live.conversation.room_id
+                    if upload.is_some() {
+                        live.send(Update::SendFailed { room_id, id, reason: "Not sent. Wait for the current attachment message to finish and try again.".into() });
+                        continue;
+                    }
+                    let message = Outgoing { room_id, id, text, offer, reply_to };
+                    let sync_failure = if message.room_id == live.conversation.room_id
                         && (live.roster_rev.is_none() || live.roster_refresh.is_some())
                     {
                         match live.find_room().await {
@@ -1042,22 +1067,21 @@ async fn conversation_loop(
                     } else {
                         None
                     };
-                    let failure = if sync_failure.is_some() {
-                        sync_failure
-                    } else if let Some(reason) = live.send_block_reason(&room_id) {
-                        Some(reason.to_owned())
-                    } else if let Some(reply) = &reply_to && !live.can_reply_to(reply) {
-                        Some("Not sent. The message you replied to changed or is no longer available.".to_owned())
-                    } else {
-                        match live.send_message(&room_id, id.clone(), &text, offer, reply_to, files).await {
-                            Ok(()) => None,
+                    let failure = if let Some(reason) = sync_failure {
+                        reason
+                    } else if let Some(reason) = live.message_block_reason(&message) {
+                        reason.to_owned()
+                    } else if files.is_empty() {
+                        match message.send(&live.client, Vec::new()).await {
+                            Ok(()) => continue,
                             Err(error) if session_is_gone(&error) => return Ended::SignedOut,
-                            Err(error) => Some(not_sent(&error)),
+                            Err(error) => not_sent(&error),
                         }
+                    } else {
+                        upload = Some(Upload::new(live.client.clone(), message, files));
+                        continue;
                     };
-                    if let Some(reason) = failure {
-                        live.send(Update::SendFailed { room_id, id, reason });
-                    }
+                    live.send(Update::SendFailed { room_id: message.room_id, id: message.id, reason: failure });
                 }
                 Some(Command::Search { request, query }) => live.queue_search(&mut search, request, SearchJob::Query(query)),
                 Some(Command::OpenSearchResult { request, seq }) => live.queue_search(&mut search, request, SearchJob::Open(seq)),
@@ -1232,6 +1256,24 @@ async fn conversation_loop(
                 {
                     return Ended::SignedOut;
                 }
+            },
+            result = async { upload.as_mut().unwrap().prepare.as_mut().await }, if upload.is_some() => {
+                let batch = upload.take().unwrap();
+                let message = batch.message;
+                let failure = if let Some(reason) = batch.canceled.or_else(|| live.message_block_reason(&message)) {
+                    reason.to_owned()
+                } else {
+                    let sent = match result.expect("an active batch finishes or fails") {
+                        Ok(refs) => message.send(&live.client, refs).await,
+                        Err(error) => Err(error),
+                    };
+                    match sent {
+                        Ok(()) => continue,
+                        Err(error) if session_is_gone(&error) => return Ended::SignedOut,
+                        Err(error) => not_sent(&error),
+                    }
+                };
+                live.send(Update::SendFailed { room_id: message.room_id, id: message.id, reason: failure });
             },
             _ = tokio::time::sleep_until(connect_at), if events.is_none() => match live.connect().await {
                 Ok(stream) => {
@@ -1728,43 +1770,14 @@ impl Live {
             == Some(reply)
     }
 
-    /// Sends a message the UI already shows. The server's copy, which carries the same id,
-    /// replaces it when it arrives.
-    async fn send_message(
-        &mut self,
-        room_id: &str,
-        id: String,
-        text: &str,
-        offer: Option<String>,
-        reply_to: Option<Arc<ReplyTo>>,
-        files: Vec<AttachmentFile>,
-    ) -> openpickle_api::Result<()> {
-        let mut uploads = Vec::with_capacity(files.len());
-        for file in &files {
-            let upload_id = uuid::Uuid::new_v4().to_string();
-            let uploaded = self.client.upload_attachment(file, &upload_id).await?;
-            self.client
-                .register_pending_attachment(&uploaded.reference, &upload_id)
-                .await?;
-            uploads.push((uploaded.reference, upload_id));
-        }
-        for (_, upload_id) in &uploads {
-            self.client.release_pending_attachment(upload_id).await?;
-        }
-        let options = SendMessageOptions {
-            client_msg_id: Some(id),
-            context: offer.map(MessageContext::offer),
-            reply_to: reply_to.map(Arc::unwrap_or_clone),
-            attachments: uploads
-                .into_iter()
-                .map(|(reference, _)| reference)
-                .collect(),
-            ..Default::default()
-        };
-        self.client
-            .send_message(room_id, text, options)
-            .await
-            .map(drop)
+    fn message_block_reason(&self, message: &Outgoing) -> Option<&'static str> {
+        self.send_block_reason(&message.room_id).or_else(|| {
+            message
+                .reply_to
+                .as_ref()
+                .filter(|reply| !self.can_reply_to(reply))
+                .map(|_| "Not sent. The message you replied to changed or is no longer available.")
+        })
     }
 
     fn watch_archive(&mut self, room_id: Option<&str>) {
@@ -3304,6 +3317,153 @@ mod tests {
         live.find_room().await.unwrap();
         assert!(live.archive.request.is_some());
         assert_eq!(live.search_room(), Some("primary"));
+    }
+
+    fn attachment_command(id: &str, files: usize) -> Command {
+        Command::Send {
+            room_id: "primary".into(),
+            id: id.into(),
+            text: String::new(),
+            offer: None,
+            reply_to: None,
+            files: (0..files)
+                .map(|i| {
+                    openpickle_api::attachment::AttachmentFile::new(format!("{i}.txt"), vec![b'A'])
+                        .unwrap()
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn attachment_batch_releases_uncertain_registrations_and_never_sends_a_subset() {
+        use attachment_server::{MockServer, Reply};
+        for stage in ["register", "release", "success"] {
+            let registrations = std::sync::atomic::AtomicUsize::new(0);
+            let releases = std::sync::atomic::AtomicUsize::new(0);
+            let sent = Arc::new(tokio::sync::Notify::new());
+            let ack = sent.clone();
+            let server = MockServer::start(move |request| match request.path.as_str() {
+                "/api/attachments" => Reply::json(200, serde_json::json!({"status":"ok","ref":request.query.split('&').next().unwrap()}).to_string()),
+                "/api/attachments/pending" if registrations.fetch_add(1, Ordering::Relaxed) == 1 && stage == "register" => Reply::json(500, "{}"),
+                path if path.starts_with("/api/attachments/pending/") && releases.fetch_add(1, Ordering::Relaxed) == 0 && stage == "release" => Reply::json(500, "{}"),
+                "/api/rooms/primary/messages" => {
+                    ack.notify_one();
+                    Reply::json(200, r#"{"status":"ok","responder":"chat","seq":null}"#)
+                }
+                _ => Reply::json(200, r#"{"status":"ok"}"#),
+            }).await;
+            let history = HistoryServer::start();
+            let (mut live, mut updates) = fixture_live(stage, &history);
+            live.client = PickleClient::new(ClientOptions {
+                credentials: Credentials::AccessToken("fixture".into()),
+                base_url: Some(server.url()),
+                ..Default::default()
+            })
+            .unwrap();
+            live.roster_rev = Some(1);
+            let (tx, mut rx) = unbounded_channel();
+            tx.send(attachment_command("fixture-id", 2)).unwrap();
+            let (_events, incoming) = futures::channel::mpsc::unbounded();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(conversation_loop(&mut live, &mut rx, Some(Box::pin(incoming))), async {
+                    if stage == "success" { sent.notified().await; } else {
+                        assert!(matches!(updates.next().await, Some(Update::SendFailed { id, .. }) if id == "fixture-id"));
+                    }
+                    tx.send(Command::Quit).unwrap();
+                })
+            }).await.unwrap();
+            let requests = server.take();
+            let ids: Vec<String> = requests
+                .iter()
+                .filter(|r| r.path == "/api/attachments/pending")
+                .map(|r| {
+                    serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()["upload_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(ids.len(), 2);
+            for (i, id) in ids.iter().enumerate() {
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r.method == "DELETE" && r.path.ends_with(id))
+                        .count(),
+                    1 + usize::from(stage == "release" && i == 0)
+                );
+            }
+            let messages: Vec<_> = requests
+                .iter()
+                .filter(|r| r.path.ends_with("/messages"))
+                .collect();
+            assert_eq!(messages.len(), usize::from(stage == "success"));
+            if let Some(message) = messages.first() {
+                let body: serde_json::Value = serde_json::from_slice(&message.body).unwrap();
+                assert_eq!(
+                    body["attachments"],
+                    serde_json::json!(["filename=0.txt", "filename=1.txt"])
+                );
+                assert_eq!(body["client_msg_id"], "fixture-id");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn attachment_registration_does_not_delay_logout_or_ignore_a_roster_change() {
+        use attachment_server::{MockServer, Reply};
+        for sign_out in [true, false] {
+            let registered = Arc::new(tokio::sync::Notify::new());
+            let notify = registered.clone();
+            let server = MockServer::start(move |request| match request.path.as_str() {
+                "/api/attachments" => {
+                    Reply::json(200, r#"{"status":"ok","ref":"attachments/fixture.txt"}"#)
+                }
+                "/api/attachments/pending" => {
+                    notify.notify_one();
+                    let mut reply = Reply::json(200, r#"{"status":"ok"}"#);
+                    reply.delay = Duration::from_secs(60);
+                    reply
+                }
+                _ => Reply::json(200, r#"{"status":"ok"}"#),
+            })
+            .await;
+            let history = HistoryServer::start();
+            let (mut live, mut updates) = fixture_live("upload-interrupt", &history);
+            live.client = PickleClient::new(ClientOptions {
+                credentials: Credentials::AccessToken("fixture".into()),
+                base_url: Some(server.url()),
+                ..Default::default()
+            })
+            .unwrap();
+            live.roster_rev = Some(1);
+            let (tx, mut rx) = unbounded_channel();
+            let (events, incoming) = futures::channel::mpsc::unbounded();
+            tx.send(attachment_command("fixture-id", 1)).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(conversation_loop(&mut live, &mut rx, Some(Box::pin(incoming))), async {
+                    registered.notified().await;
+                    tx.send(attachment_command("second-id", 1)).unwrap();
+                    assert!(matches!(updates.next().await, Some(Update::SendFailed { id, .. }) if id == "second-id"));
+                    if !sign_out {
+                        events.unbounded_send(Ok(sync_event(2))).unwrap();
+                        assert!(matches!(updates.next().await, Some(Update::SendFailed { id, .. }) if id == "fixture-id"));
+                    }
+                    tx.send(Command::SignOut).unwrap();
+                })
+            }).await.expect("the held registration must not block the command/event loop");
+            let requests = server.take();
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r.path == "/api/attachments")
+                    .count(),
+                1
+            );
+            assert_eq!(requests.iter().filter(|r| r.method == "DELETE").count(), 1);
+            assert!(!requests.iter().any(|r| r.path.ends_with("/messages")));
+        }
     }
 
     #[tokio::test]
