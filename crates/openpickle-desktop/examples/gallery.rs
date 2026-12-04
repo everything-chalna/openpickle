@@ -707,7 +707,10 @@ fn main() {
     // In the samples a call is live and a task runs, unless `ended` says otherwise.
     let live = !std::env::args().any(|arg| arg == "ended");
     let float = std::env::args().any(|arg| arg == "float");
-    let steps: Vec<String> = std::env::args().filter(|arg| arg.contains(':')).collect();
+    let steps: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg.contains(':'))
+        .collect();
     let started = std::time::Instant::now();
     Application::new()
         .with_assets(Assets)
