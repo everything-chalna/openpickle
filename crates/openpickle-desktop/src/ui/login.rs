@@ -236,7 +236,7 @@ impl Render for LoginView {
                 verification_required,
             } => (
                 if *verification_required {
-                    "Kakao sign-in succeeded. Verify your phone number to sign in to Pickle."
+                    "Kakao sign-in needs phone verification. Sign in by text message instead."
                 } else {
                     "Sign in with your phone number"
                 }

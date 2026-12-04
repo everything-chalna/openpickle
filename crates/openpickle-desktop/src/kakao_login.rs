@@ -50,7 +50,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let KakaoLoginOutcome::Issued(issued) = outcome else {
         return Err(
-            "Kakao sign-in succeeded. Open OpenPickle to sign in with your phone number.".into(),
+            "Kakao sign-in needs phone verification. Open OpenPickle to sign in by text message instead.".into(),
         );
     };
     store.start_session(&Session {

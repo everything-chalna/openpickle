@@ -169,7 +169,7 @@ Everything is under the user's application-support directory
    the app's Sign out control first (this clears the local session and cache).
 5. Finish Kakao sign-in in the macOS authentication session. If Pickle issues a login
    session, the app opens the chat. If Pickle requires phone verification, the app
-   returns to the phone sign-in form.
+   offers a separate SMS sign-in. It does not use the Kakao identity ticket to link accounts.
 
 Kakao first uses `ASWebAuthenticationSession` through a small Objective-C bridge,
 compiled with Clang and Command Line Tools (no Swift SPM or full Xcode dependency).

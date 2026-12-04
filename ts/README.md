@@ -474,7 +474,8 @@ identifiers, not secrets. The Rust SDK has matching helpers: `request_kakao_auth
 `exchange_kakao_code`, `login_with_kakao_id_token`, and `KakaoConfig::parse_code`.
 
 The Kakao login result is either a login session or `phone_verification_required`
-with an `identity_ticket`. Only the session result has login tokens.
+with an `identity_ticket`. Check `"identity_ticket" in result` before using the session
+tokens. The desktop app offers a separate SMS sign-in when verification is required.
 
 ### Kakao sign-in in the desktop app
 
