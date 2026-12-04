@@ -752,6 +752,58 @@ async fn kakao_and_sms_issue_the_same_session_without_bearer_or_app_proof() {
 }
 
 #[tokio::test]
+async fn raw_upload_redirects_never_reach_the_destination() {
+    let destination =
+        MockServer::start(|_| Reply::json(200, r#"{"status":"ok","ref":"other"}"#)).await;
+    let file = AttachmentFile::new("note.txt", b"private bytes".as_slice()).unwrap();
+    for status in [302, 307, 308] {
+        let location = destination.url();
+        let origin = MockServer::start(move |_| Reply {
+            location: Some(location.clone()),
+            ..Reply::json(status, "")
+        })
+        .await;
+        let options = ClientOptions {
+            credentials: Credentials::AccessToken("test".into()),
+            base_url: Some(origin.url()),
+            ..ClientOptions::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-custom-transport", HeaderValue::from_static("yes"));
+        let builder = reqwest::Client::builder()
+            .default_headers(headers)
+            .no_proxy();
+        for pickle in [
+            PickleClient::new(options.clone()).unwrap(),
+            PickleClient::new_with_http_builder(options.clone(), builder).unwrap(),
+        ] {
+            let error = pickle.upload_attachment(&file, "u").await.unwrap_err();
+            assert_eq!(error.api().unwrap().status, status);
+        }
+        let uploads = origin.take();
+        assert_eq!(uploads.len(), 2);
+        assert!(
+            uploads
+                .iter()
+                .all(|upload| upload.body == file.bytes().as_ref())
+        );
+        assert_eq!(uploads[1].header("x-custom-transport"), Some("yes"));
+        assert!(destination.take().is_empty());
+
+        let prebuilt = PickleClient::new(ClientOptions {
+            http: Some(reqwest::Client::new()),
+            ..options
+        })
+        .unwrap();
+        assert!(matches!(
+            prebuilt.upload_attachment(&file, "u").await,
+            Err(Error::UploadTransport)
+        ));
+        assert!(origin.take().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn uploads_register_and_release_an_attachment_as_the_app_does() {
     let server = MockServer::start(|request| match request.path.as_str() {
         "/api/attachments" => Reply::json(

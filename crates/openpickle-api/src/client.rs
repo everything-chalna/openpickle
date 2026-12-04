@@ -40,6 +40,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long an attachment upload may take, for the same reason as a download.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
+const ATTACHMENT_UPLOAD_PATH: &str = "/api/attachments";
+
 /// A refresh gets longer. Giving up on one that the server has already processed loses the new
 /// token, and with it the login session, so a slow answer is worth waiting for.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -179,7 +181,8 @@ pub struct ClientOptions {
     pub profile: ClientProfile,
     /// Defaults to [`DEFAULT_BASE_URL`].
     pub base_url: Option<String>,
-    /// An HTTP client to share with other `PickleClient`s. Defaults to a new one.
+    /// A prebuilt client for regular requests. To upload files with custom HTTP settings,
+    /// use [`PickleClient::new_with_http_builder`] so the SDK can disable upload redirects.
     pub http: Option<reqwest::Client>,
 }
 
@@ -297,6 +300,7 @@ pub struct PickleClient {
 
 struct Inner {
     http: reqwest::Client,
+    upload_http: Option<reqwest::Client>,
     base_url: String,
     profile: ClientProfile,
     device_id: String,
@@ -341,22 +345,50 @@ impl fmt::Debug for PickleClient {
     }
 }
 
+fn default_http_builder() -> reqwest::ClientBuilder {
+    // Keep-alives let a connection that died quietly (sleep, a dropped network) fail
+    // instead of hanging; that matters most for the event stream, which has no timeout.
+    reqwest::Client::builder()
+        .gzip(true)
+        .brotli(true)
+        .connect_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .http2_keep_alive_timeout(Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
+}
+
 impl PickleClient {
-    pub fn new(options: ClientOptions) -> Result<Self> {
-        let http = match options.http {
-            Some(http) => http,
-            // Keep-alives let a connection that died quietly (sleep, a dropped network) fail
-            // instead of hanging; that matters most for the event stream, which has no timeout.
-            None => reqwest::Client::builder()
-                .gzip(true)
-                .brotli(true)
-                .connect_timeout(Duration::from_secs(15))
-                .tcp_keepalive(Duration::from_secs(30))
-                .http2_keep_alive_interval(Duration::from_secs(30))
-                .http2_keep_alive_timeout(Duration::from_secs(20))
-                .http2_keep_alive_while_idle(true)
-                .build()?,
-        };
+    pub fn new(mut options: ClientOptions) -> Result<Self> {
+        if let Some(http) = options.http.take() {
+            // A prebuilt reqwest client's redirect policy cannot be inspected or changed.
+            return Self::with_clients(options, http, None);
+        }
+        let http = default_http_builder().build()?;
+        let upload_http = default_http_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Self::with_clients(options, http, Some(upload_http))
+    }
+
+    /// Uses the supplied TLS, proxy and other transport settings for uploads, with redirects
+    /// disabled. Other requests share this client unless `options.http` supplies their client.
+    pub fn new_with_http_builder(
+        mut options: ClientOptions,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self> {
+        let upload_http = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let http = options.http.take().unwrap_or_else(|| upload_http.clone());
+        Self::with_clients(options, http, Some(upload_http))
+    }
+
+    fn with_clients(
+        options: ClientOptions,
+        http: reqwest::Client,
+        upload_http: Option<reqwest::Client>,
+    ) -> Result<Self> {
         let profile = options.profile;
         let device_id = options
             .device_id
@@ -430,6 +462,7 @@ impl PickleClient {
         Ok(Self {
             inner: Arc::new(Inner {
                 http,
+                upload_http,
                 base_url,
                 profile,
                 device_id,
@@ -529,7 +562,14 @@ impl PickleClient {
         const PATH: &str = "/api/login-sessions/refresh";
         // Not `request()`: `bearer_header()` calls this, and `request()` calls `bearer_header()`.
         let response = self
-            .execute(Method::POST, PATH, options, None, Some(REFRESH_TIMEOUT))
+            .execute(
+                &self.inner.http,
+                Method::POST,
+                PATH,
+                options,
+                None,
+                Some(REFRESH_TIMEOUT),
+            )
             .await?;
         parse_response(Method::POST, PATH, response).await
     }
@@ -715,7 +755,6 @@ impl PickleClient {
         file: &AttachmentFile,
         upload_id: &str,
     ) -> Result<AttachmentUploaded> {
-        const PATH: &str = "/api/attachments";
         let options = RequestOptions {
             body: Some(file.bytes().to_vec()),
             ..RequestOptions::default()
@@ -727,9 +766,14 @@ impl PickleClient {
         .header("upload-draft-interop-version", "6")?
         .header("upload-complete", "?1")?;
         let response = self
-            .dispatch(Method::POST, PATH, options, Some(UPLOAD_TIMEOUT))
+            .dispatch(
+                Method::POST,
+                ATTACHMENT_UPLOAD_PATH,
+                options,
+                Some(UPLOAD_TIMEOUT),
+            )
             .await?;
-        parse_response(Method::POST, PATH, response).await
+        parse_response(Method::POST, ATTACHMENT_UPLOAD_PATH, response).await
     }
 
     /// `POST /api/attachments/pending`: records an uploaded file as waiting in the composer.
@@ -1039,18 +1083,35 @@ impl PickleClient {
         options: RequestOptions,
         timeout: Option<Duration>,
     ) -> Result<Response> {
+        let http = if method == Method::POST && path == ATTACHMENT_UPLOAD_PATH {
+            self.inner
+                .upload_http
+                .as_ref()
+                .ok_or(Error::UploadTransport)?
+        } else {
+            &self.inner.http
+        };
         // An explicit bearer belongs to this request, not to our managed login session.
         // In particular it must not rotate that session or trigger its token-expired retry.
         if options.headers.contains_key(AUTHORIZATION)
             || !matches!(options.auth, Auth::Bearer | Auth::BearerOnly)
         {
-            return self.execute(method, path, options, None, timeout).await;
+            return self
+                .execute(http, method, path, options, None, timeout)
+                .await;
         }
         let bearer = self.bearer_header().await?;
         // Only a login session can get a new token, so only then is the request kept for a retry.
         let retry = matches!(self.inner.bearer, Bearer::Session { .. }).then(|| options.clone());
         let result = self
-            .execute(method.clone(), path, options, Some(bearer.clone()), timeout)
+            .execute(
+                http,
+                method.clone(),
+                path,
+                options,
+                Some(bearer.clone()),
+                timeout,
+            )
             .await;
         match (result, retry) {
             // The server says the token expired although this clock says it has not: a clock
@@ -1058,7 +1119,7 @@ impl PickleClient {
             (Err(error), Some(options)) if is_token_expired(&error) => {
                 self.forget_access_token(&bearer).await;
                 let bearer = self.bearer_header().await?;
-                self.execute(method, path, options, Some(bearer), timeout)
+                self.execute(http, method, path, options, Some(bearer), timeout)
                     .await
             }
             (result, _) => result,
@@ -1067,6 +1128,7 @@ impl PickleClient {
 
     async fn execute(
         &self,
+        http: &reqwest::Client,
         method: Method,
         path: &str,
         options: RequestOptions,
@@ -1091,7 +1153,7 @@ impl PickleClient {
         url.push_str(path);
         append_query(&mut url, &options.query, path.contains('?'));
 
-        let mut request = inner.http.request(method.clone(), url).headers(headers);
+        let mut request = http.request(method.clone(), url).headers(headers);
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
