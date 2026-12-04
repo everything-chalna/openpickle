@@ -5,6 +5,8 @@ use gpui::{
     Stateful, Subscription, Window, div, prelude::*, px,
 };
 
+use openpickle_api::kakao::KakaoConfig;
+
 use crate::{
     theme,
     ui::input::{InputEvent, TextInput},
@@ -13,6 +15,9 @@ use crate::{
 pub enum LoginEvent {
     StartKakao(u64),
     CancelKakao,
+    /// The user pasted the address the browser was sent to, or its code, because the browser
+    /// did not come back by itself.
+    CompleteKakao(String),
     /// The user asked for a code to be texted to this number (E.164).
     RequestCode(String),
     /// The user typed the code they received.
@@ -32,6 +37,7 @@ pub struct LoginView {
     step: Step,
     phone: Entity<TextInput>,
     code: Entity<TextInput>,
+    redirect: Entity<TextInput>,
     busy: bool,
     kakao_attempt: u64,
     error: Option<SharedString>,
@@ -44,6 +50,7 @@ impl LoginView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let phone = cx.new(|cx| TextInput::new("010-1234-5678", cx));
         let code = cx.new(|cx| TextInput::new("6-digit code", cx));
+        let redirect = cx.new(|cx| TextInput::new("kakao…://oauth?code=… or the code", cx));
         let on_input = |this: &mut Self,
                         _: Entity<TextInput>,
                         event: &InputEvent,
@@ -58,6 +65,7 @@ impl LoginView {
         let subscriptions = vec![
             cx.subscribe(&phone, on_input),
             cx.subscribe(&code, on_input),
+            cx.subscribe(&redirect, on_input),
         ];
         Self {
             step: Step::Phone {
@@ -65,6 +73,7 @@ impl LoginView {
             },
             phone,
             code,
+            redirect,
             busy: false,
             kakao_attempt: 0,
             error: None,
@@ -133,8 +142,9 @@ impl LoginView {
         }
         self.kakao_attempt += 1;
         self.step = Step::Kakao;
-        self.busy = true;
         self.error = None;
+        self.redirect
+            .update(cx, |redirect, cx| redirect.set_text("", cx));
         cx.emit(LoginEvent::StartKakao(self.kakao_attempt));
         cx.notify();
     }
@@ -144,7 +154,19 @@ impl LoginView {
             return;
         }
         match &self.step {
-            Step::Kakao => return,
+            Step::Kakao => {
+                let pasted = self.redirect.read(cx).text().trim().to_owned();
+                if KakaoConfig::default().parse_code(&pasted).is_ok() {
+                    self.busy = true;
+                    self.error = None;
+                    cx.emit(LoginEvent::CompleteKakao(pasted));
+                } else {
+                    self.error = Some(
+                        "Paste the whole kakao… address the browser stopped at, or only its code."
+                            .into(),
+                    );
+                }
+            }
             Step::Phone { .. } => match normalize_phone(self.phone.read(cx).text()) {
                 Some(phone) => {
                     self.busy = true;
@@ -217,7 +239,8 @@ fn field(id: &'static str, input: &Entity<TextInput>) -> Stateful<Div> {
 impl Focusable for LoginView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.step {
-            Step::Phone { .. } | Step::Kakao => self.phone.focus_handle(cx),
+            Step::Phone { .. } => self.phone.focus_handle(cx),
+            Step::Kakao => self.redirect.focus_handle(cx),
             Step::Code(_) => self.code.focus_handle(cx),
         }
     }
@@ -228,9 +251,9 @@ impl Render for LoginView {
         let waiting = matches!(self.step, Step::Kakao);
         let (prompt, input, action): (SharedString, _, _) = match &self.step {
             Step::Kakao => (
-                "Complete sign-in in your browser…".into(),
-                field("phone", &self.phone),
-                "Waiting for Kakao…",
+                "Complete sign-in in your browser. If it does not come back here, paste the kakao… address it stopped at, or its code.".into(),
+                field("redirect", &self.redirect),
+                "Finish sign-in",
             ),
             Step::Phone {
                 verification_required,
@@ -288,7 +311,8 @@ impl Render for LoginView {
                     .text_color(theme::color(theme::TEXT_MUTED))
                     .child(prompt),
             )
-            .when(!waiting, |form| form.child(input).child(button));
+            .child(input)
+            .child(button);
         if matches!(self.step, Step::Phone { .. }) {
             form = form.child(
                 div()
@@ -390,6 +414,7 @@ mod tests {
                 observed.borrow_mut().push(match event {
                     LoginEvent::StartKakao(_) => "kakao".to_owned(),
                     LoginEvent::CancelKakao => "cancel".to_owned(),
+                    LoginEvent::CompleteKakao(pasted) => pasted.clone(),
                     LoginEvent::RequestCode(phone) => phone.clone(),
                     LoginEvent::VerifyCode(code) => code.clone(),
                 });
@@ -426,6 +451,39 @@ mod tests {
             &*events.borrow(),
             &["kakao", "cancel", "kakao", "+821012345678", "123456"]
         );
+    }
+
+    #[gpui::test]
+    fn a_pasted_kakao_redirect_finishes_the_pending_sign_in(cx: &mut gpui::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        let (view, cx) = cx.add_window_view(|_, cx| LoginView::new(cx));
+        let pasted = Rc::new(RefCell::new(Vec::new()));
+        let observed = pasted.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let LoginEvent::CompleteKakao(text) = event {
+                    observed.borrow_mut().push(text.clone());
+                }
+            })
+            .detach();
+        });
+        let redirect = format!("{}?code=abc", openpickle_api::kakao::KAKAO_REDIRECT_URI);
+        view.update(cx, |view, cx| {
+            view.start_kakao(cx);
+            view.redirect.update(cx, |input, cx| {
+                input.set_text("https://kauth.kakao.com/?x", cx)
+            });
+            view.submit(cx);
+            assert!(view.error.is_some());
+            assert!(!view.busy);
+            view.redirect
+                .update(cx, |input, cx| input.set_text(&format!(" {redirect} "), cx));
+            view.submit(cx);
+            assert!(view.busy);
+            assert!(view.error.is_none());
+            assert!(view.is_kakao_attempt(1));
+        });
+        assert_eq!(&*pasted.borrow(), &[redirect]);
     }
 
     #[test]

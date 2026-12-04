@@ -882,6 +882,9 @@ impl Shell {
                     crate::asweb::cancel();
                     Command::CancelKakao
                 }
+                LoginEvent::CompleteKakao(pasted) => Command::CompleteKakao {
+                    redirect_or_code: pasted.clone(),
+                },
                 LoginEvent::RequestCode(phone) => Command::RequestCode(phone.clone()),
                 LoginEvent::VerifyCode(code) => Command::VerifyCode(code.clone()),
             };
