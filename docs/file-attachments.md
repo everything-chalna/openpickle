@@ -81,9 +81,9 @@ message that silently lost a file. The desktop app keeps the failed item in the 
 
 - A paper clip button left of the composer opens the system file picker (multiple files).
 - Dropping files from Finder onto the chat adds them.
-- Pasting copied files (Finder copy) adds them. Pasting image data without a file path is out of
-  scope for the first version, because GPUI 0.2.2 gives pasted images as raw bytes that would
-  need a temporary file and a name.
+- Paste is not supported: GPUI 0.2.2's clipboard holds only text and images, so a Finder copy
+  arrives as text, not as a file. Pasting image data would need a temporary file and a name; it is
+  left for later.
 - Queued files show as removable chips above the composer.
 - The send button is enabled when there is text or at least one file. Observer rooms, which
   have no composer, accept no files.
