@@ -99,7 +99,7 @@ const TRANSPORT_HEADERS = new Set(["host", "connection", "content-length", "acce
 function readCapture(file: string): Flow[] {
   const names = execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }).split("\n").filter(Boolean);
   const flows: Flow[] = [];
-  for (const name of names) {
+  for (const name of names.filter((name) => name.startsWith("request_"))) {
     const entry = JSON.parse(execFileSync("unzip", ["-p", file, name], { maxBuffer: 1 << 28 }).toString("utf8"));
     const request = entry.request;
     if (request.method.name === "CONNECT" || !entry.response?.status) continue;

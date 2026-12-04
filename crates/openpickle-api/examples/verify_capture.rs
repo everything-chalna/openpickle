@@ -60,6 +60,9 @@ fn read_capture(file: &str) -> Result<Vec<Flow>, Box<dyn std::error::Error>> {
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name()?.into_owned();
+        if !name.starts_with("request_") {
+            continue;
+        }
         let mut raw = Vec::new();
         entry.read_to_end(&mut raw)?;
         let entry: Value = serde_json::from_slice(&raw)?;
