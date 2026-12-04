@@ -17,10 +17,7 @@ use gpui::{
 
 use openpickle_api::{
     PhoneCallTranscript, ReplyTo,
-    attachment::{
-        ATTACHMENT_UPLOAD_VERIFIED, AttachmentFile, AttachmentRejected, MAX_ATTACHMENT_BYTES,
-        MAX_ATTACHMENTS,
-    },
+    attachment::{AttachmentFile, AttachmentRejected, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS},
 };
 
 use crate::{
@@ -47,10 +44,11 @@ const DRAG_SCROLL_RATE: f32 = 14.;
 const DRAG_SCROLL_MAX: Pixels = px(2400.);
 
 pub enum ChatEvent {
-    /// The user sent this text.
+    /// The user sent this text, with these files.
     Send {
         text: String,
         reply_to: Option<Arc<ReplyTo>>,
+        files: Vec<AttachmentFile>,
     },
     /// The user asked for the search screen.
     Search,
@@ -458,17 +456,14 @@ impl ChatView {
         if !self.can_send {
             return;
         }
-        if !self.attachments.is_empty() && !ATTACHMENT_UPLOAD_VERIFIED {
-            self.attachment_notice = Some("Can't send files yet: upload unverified".into());
-            cx.notify();
-            return;
-        }
         let text = input.update(cx, |input, cx| input.take(cx));
-        if !text.trim().is_empty() {
+        if !text.trim().is_empty() || !self.attachments.is_empty() {
             self.scroll_to_latest(cx);
+            self.attachment_notice = None;
             cx.emit(ChatEvent::Send {
                 text: text.trim().to_owned(),
                 reply_to: self.reply_to.take(),
+                files: std::mem::take(&mut self.attachments),
             });
         }
     }
@@ -1539,7 +1534,7 @@ mod tests {
         cx.update(|_, cx| {
             let sent = sent.clone();
             cx.subscribe(&view, move |_, event, _| {
-                if let ChatEvent::Send { text, reply_to } = event {
+                if let ChatEvent::Send { text, reply_to, .. } = event {
                     sent.borrow_mut().push((text.clone(), reply_to.clone()));
                 }
             })
@@ -1627,24 +1622,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn picked_files_are_checked_and_not_sent_while_the_upload_is_unverified(
-        cx: &mut TestAppContext,
-    ) {
-        use std::{cell::Cell, rc::Rc};
+    fn picked_files_are_checked_and_sent_with_the_text(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
         let dir = std::env::temp_dir().join(format!("openpickle-attach-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let note = dir.join("메모.txt");
+        let photo = dir.join("photo.png");
         let program = dir.join("tool.exe");
         std::fs::write(&note, "hello").unwrap();
+        std::fs::write(&photo, "png").unwrap();
         std::fs::write(&program, "x").unwrap();
 
         let (view, cx) = open(cx, &[]);
-        let sent = Rc::new(Cell::new(false));
+        let sent = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let sent = sent.clone();
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, ChatEvent::Send { .. }) {
-                    sent.set(true);
+                if let ChatEvent::Send { text, files, .. } = event {
+                    let names: Vec<String> = files.iter().map(|f| f.name().to_owned()).collect();
+                    sent.borrow_mut().push((text.clone(), names));
                 }
             })
             .detach();
@@ -1663,16 +1659,17 @@ mod tests {
             assert_eq!(view.strips(), 1);
             let input = view.input.clone();
             view.send(&input, cx);
-        });
-        assert!(!sent.get());
-        view.read_with(cx, |view, cx| {
-            assert_eq!(view.draft(cx), "이거 봐줘");
-            assert_eq!(view.attachments.len(), 1);
-        });
-        view.update(cx, |view, cx| {
-            view.remove_file(0, cx);
             assert_eq!(view.strips(), 0);
+            view.add_files(vec![photo.clone()], cx);
+            view.send(&input, cx);
         });
+        assert_eq!(
+            *sent.borrow(),
+            [
+                ("이거 봐줘".to_owned(), vec!["메모.txt".to_owned()]),
+                (String::new(), vec!["photo.png".to_owned()]),
+            ]
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

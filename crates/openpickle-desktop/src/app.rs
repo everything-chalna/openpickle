@@ -1,6 +1,7 @@
 //! The root view: shows sign-in or the signed-in sections, and applies what the backend
 //! reports.
 
+use openpickle_api::attachment::AttachmentFile;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -425,7 +426,7 @@ impl Shell {
                     match action {
                         PrimaryAction::Search => self.open_search(window, cx),
                         PrimaryAction::Ask { text, offer } => {
-                            self.send(&text, Some(offer), None, cx)
+                            self.send(&text, Some(offer), None, Vec::new(), cx)
                         }
                     }
                 }
@@ -875,7 +876,11 @@ impl Shell {
         let chat = cx.new(|cx| ChatView::new(pictures, cx));
         self._screen_events = Some(
             cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
-                ChatEvent::Send { text, reply_to } => this.send(text, None, reply_to.clone(), cx),
+                ChatEvent::Send {
+                    text,
+                    reply_to,
+                    files,
+                } => this.send(text, None, reply_to.clone(), files.clone(), cx),
                 ChatEvent::Search => this.open_search(window, cx),
                 ChatEvent::Menu => this.open_drawer(window, cx),
                 ChatEvent::Invite => this.open_invite(window, cx),
@@ -930,7 +935,7 @@ impl Shell {
                                     this.open_room("", window, cx);
                                 } else {
                                     this.open_tab(Tab::Chat, window, cx);
-                                    this.send(text, Some(offer.clone()), None, cx);
+                                    this.send(text, Some(offer.clone()), None, Vec::new(), cx);
                                 }
                             }
                             ExploreEvent::Shown(offers) => {
@@ -1570,6 +1575,7 @@ impl Shell {
         text: &str,
         offer: Option<String>,
         reply_to: Option<Arc<ReplyTo>>,
+        files: Vec<AttachmentFile>,
         cx: &mut Context<Self>,
     ) {
         if !self.can_send || self.opening_room.is_some() {
@@ -1594,6 +1600,7 @@ impl Shell {
             text: text.to_owned(),
             offer,
             reply_to,
+            files,
         };
         if self.commands.send(command).is_err() {
             let _ = mark_not_sent(&mut self.messages, &id, "Not sent. OpenPickle has stopped.");
@@ -2407,7 +2414,9 @@ mod tests {
             .unwrap();
         let (shell, cx) =
             cx.add_window_view(|window, cx| Shell::new(commands, received, window, cx));
-        shell.update(cx, |shell, cx| shell.send("pending", None, None, cx));
+        shell.update(cx, |shell, cx| {
+            shell.send("pending", None, None, Vec::new(), cx)
+        });
         let id = std::iter::from_fn(|| sent.try_recv().ok())
             .find_map(|command| match command {
                 Command::Send { id, .. } => Some(id),

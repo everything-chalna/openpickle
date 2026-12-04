@@ -4,6 +4,7 @@
 //! Launch order is what makes the app feel instant: the cached conversation goes to the UI
 //! first, and only then does the network get asked for what is new.
 
+use openpickle_api::attachment::AttachmentFile;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -995,7 +996,7 @@ async fn conversation_loop(
                     return Ended::Closed;
                 }
                 Some(Command::SignOut) => return Ended::SignedOut,
-                Some(Command::Send { room_id, id, text, offer, reply_to }) => {
+                Some(Command::Send { room_id, id, text, offer, reply_to, files }) => {
                     let sync_failure = if room_id == live.conversation.room_id
                         && (live.roster_rev.is_none() || live.roster_refresh.is_some())
                     {
@@ -1014,7 +1015,7 @@ async fn conversation_loop(
                     } else if let Some(reply) = &reply_to && !live.can_reply_to(reply) {
                         Some("Not sent. The message you replied to changed or is no longer available.".to_owned())
                     } else {
-                        match live.send_message(&room_id, id.clone(), &text, offer, reply_to).await {
+                        match live.send_message(&room_id, id.clone(), &text, offer, reply_to, files).await {
                             Ok(()) => None,
                             Err(error) if session_is_gone(&error) => return Ended::SignedOut,
                             Err(error) => Some(not_sent(&error)),
@@ -1702,11 +1703,28 @@ impl Live {
         text: &str,
         offer: Option<String>,
         reply_to: Option<Arc<ReplyTo>>,
+        files: Vec<AttachmentFile>,
     ) -> openpickle_api::Result<()> {
+        let mut uploads = Vec::with_capacity(files.len());
+        for file in &files {
+            let upload_id = uuid::Uuid::new_v4().to_string();
+            let uploaded = self.client.upload_attachment(file, &upload_id).await?;
+            self.client
+                .register_pending_attachment(&uploaded.reference, &upload_id)
+                .await?;
+            uploads.push((uploaded.reference, upload_id));
+        }
+        for (_, upload_id) in &uploads {
+            self.client.release_pending_attachment(upload_id).await?;
+        }
         let options = SendMessageOptions {
             client_msg_id: Some(id),
             context: offer.map(MessageContext::offer),
             reply_to: reply_to.map(Arc::unwrap_or_clone),
+            attachments: uploads
+                .into_iter()
+                .map(|(reference, _)| reference)
+                .collect(),
             ..Default::default()
         };
         self.client
