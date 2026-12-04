@@ -41,16 +41,22 @@ export class AttachmentRejected extends Error {
 /** The MIME type of an accepted file name, from its extension; undefined when it is not accepted. */
 export function mimeType(name: string): string | undefined {
   const dot = name.lastIndexOf(".");
-  return dot === -1 ? undefined : TYPES[name.slice(dot + 1).toLowerCase()];
+  const ext = name.slice(dot + 1).toLowerCase();
+  return dot !== -1 && Object.hasOwn(TYPES, ext) ? TYPES[ext] : undefined;
+}
+
+/** Checks a file's name and size and returns its upload MIME type. */
+export function checkedAttachmentType(name: string, size: number): string {
+  const type = mimeType(name);
+  if (type === undefined) throw new AttachmentRejected(`${name}: this file type cannot be attached`);
+  if (size === 0) throw new AttachmentRejected(`${name}: empty files cannot be attached`);
+  if (size > MAX_ATTACHMENT_BYTES) {
+    throw new AttachmentRejected(`${name}: ${size} bytes is over the ${MAX_ATTACHMENT_BYTES}-byte limit`);
+  }
+  return type;
 }
 
 /** Checks a file named `name` (its extension decides the type) holding `bytes`. */
 export function attachmentFile(name: string, bytes: Uint8Array<ArrayBuffer>): AttachmentFile {
-  const type = mimeType(name);
-  if (type === undefined) throw new AttachmentRejected(`${name}: this file type cannot be attached`);
-  if (bytes.length === 0) throw new AttachmentRejected(`${name}: empty files cannot be attached`);
-  if (bytes.length > MAX_ATTACHMENT_BYTES) {
-    throw new AttachmentRejected(`${name}: ${bytes.length} bytes is over the ${MAX_ATTACHMENT_BYTES}-byte limit`);
-  }
-  return { name, mimeType: type, bytes };
+  return { name, mimeType: checkedAttachmentType(name, bytes.length), bytes };
 }

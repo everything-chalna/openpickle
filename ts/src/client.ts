@@ -660,6 +660,8 @@ export class PickleClient {
         headers: token === undefined ? headers : { ...headers, Authorization: `Bearer ${token}` },
         body,
         signal,
+        // Never forward local attachment bytes to a redirect destination.
+        redirect: options.rawBody === undefined ? undefined : "error",
       });
       if (!response.ok) {
         const text = await response.text();

@@ -15,6 +15,8 @@ test("the extension decides the type whatever its case", () => {
   expect(attachmentFile("봄 소풍.JPG", new Uint8Array([1])).mimeType).toBe("image/jpeg");
   expect(mimeType("report.pdf")).toBe("application/pdf");
   expect(mimeType("clip.mov")).toBeUndefined();
+  expect(mimeType("photo.constructor")).toBeUndefined();
+  expect(mimeType("photo.__proto__")).toBeUndefined();
   expect(mimeType("README")).toBeUndefined();
 });
 
@@ -49,6 +51,7 @@ test("uploads, registers and releases an attachment as the app does", async () =
     "?filename=%EB%B4%84%20%EC%86%8C%ED%92%8D.jpg&upload_id=u-1",
   ]);
   expect(new TextDecoder().decode(upload!.init.body as Uint8Array)).toBe("JPEG");
+  expect(upload!.init.redirect).toBe("error");
   const headers = upload!.init.headers as Record<string, string>;
   expect(headers["Content-Type"]).toBe("image/jpeg");
   expect(headers["Upload-Complete"]).toBe("?1");

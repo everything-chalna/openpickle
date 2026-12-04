@@ -9,7 +9,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "nod
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { MAX_ATTACHMENTS, attachmentFile } from "./attachment.ts";
+import { attachmentPaths, parseSendArgs, readAttachment, uploadForSend } from "./cli-attachments.ts";
 import { PickleClient, decodeAccessToken } from "./client.ts";
 import { saveAttachmentResponse } from "./download.ts";
 import type { HistoryItem, LoginSessionRefresh } from "./types.ts";
@@ -22,7 +22,7 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
   token                        claims and remaining lifetime of PICKLE_TOKEN
   sync                         rooms with cursors and unread counts
   history <room> [after_seq]   room history after a sequence number (default 0)
-  send <room> <text>           send a message; <room> may be "character"
+  send <room> [--] <text>      send a message; use -- before literal text; <room> may be "character"
   send <room> [text] --file <path>...
                                send files with an optional text; --file repeats, up to 10
                                files of at most 20 MB (pictures, PDF, text and Office files);
@@ -175,39 +175,15 @@ switch (command) {
     break;
   }
   case "send": {
-    const paths: string[] = [];
-    const rest: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i]!;
-      if (arg === "--file") {
-        const path = args[++i];
-        if (path === undefined) throw new Error("--file needs a path");
-        paths.push(path);
-      } else if (arg.startsWith("--file=")) {
-        paths.push(arg.slice("--file=".length));
-      } else {
-        rest.push(arg);
-      }
-    }
-    const [room, ...words] = rest;
-    if (!room || (words.length === 0 && paths.length === 0)) throw new Error("send <room> <text> | send <room> [text] --file <path>...");
+    const { room, text, paths } = parseSendArgs(args);
     if (paths.length === 0) {
-      print(await pickle.sendMessage(await resolveRoom(room), words.join(" ")));
+      print(await pickle.sendMessage(await resolveRoom(room), text));
       break;
     }
-    if (paths.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} files per message, got ${paths.length}`);
-    const files = paths.map((path) => attachmentFile(basename(path), new Uint8Array(readFileSync(path))));
+    const files = paths.map(readAttachment);
     const roomId = await resolveRoom(room);
-    const uploads = [];
-    for (const file of files) {
-      const uploadId = crypto.randomUUID();
-      const { ref } = await pickle.uploadAttachment(file, uploadId);
-      await pickle.registerPendingAttachment(ref, uploadId);
-      uploads.push({ ref, uploadId });
-    }
-    for (const { uploadId } of uploads) await pickle.releasePendingAttachment(uploadId);
-    const attachments = uploads.map(({ ref }) => ref);
-    print({ ...(await pickle.sendMessage(roomId, words.join(" "), { attachments })), attachments });
+    const attachments = await uploadForSend(pickle, files);
+    print({ ...(await pickle.sendMessage(roomId, text, { attachments })), attachments });
     break;
   }
   case "phone-call": {
@@ -248,8 +224,7 @@ switch (command) {
     if (!room) throw new Error("attachments <room>");
     const seen = new Set<string>();
     for await (const item of newestFirst(await resolveRoom(room))) {
-      const paths = [...(item.attachments ?? []), ...Object.keys(item.image_meta ?? {}), ...Object.keys(item.file_meta ?? {})];
-      for (const path of paths) {
+      for (const path of attachmentPaths(item)) {
         if (seen.has(path)) continue;
         seen.add(path);
         const image = item.image_meta?.[path];
