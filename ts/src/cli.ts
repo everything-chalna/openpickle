@@ -9,6 +9,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "nod
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { MAX_ATTACHMENTS, attachmentFile } from "./attachment.ts";
 import { PickleClient, decodeAccessToken } from "./client.ts";
 import { saveAttachmentResponse } from "./download.ts";
 import type { HistoryItem, LoginSessionRefresh } from "./types.ts";
@@ -22,6 +23,10 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
   sync                         rooms with cursors and unread counts
   history <room> [after_seq]   room history after a sequence number (default 0)
   send <room> <text>           send a message; <room> may be "character"
+  send <room> [text] --file <path>...
+                               send files with an optional text; --file repeats, up to 10
+                               files of at most 20 MB (pictures, PDF, text and Office files).
+                               Not available yet: the upload request is not verified
   phone-call <id>              read a phone call's current status and transcript
   handoff <name>               read one task's plan and progress log
   search <query>               messages containing <query>, newest first, one per line:
@@ -170,10 +175,31 @@ switch (command) {
     break;
   }
   case "send": {
-    const [room, ...words] = args;
-    if (!room || words.length === 0) throw new Error("send <room> <text>");
-    print(await pickle.sendMessage(await resolveRoom(room), words.join(" ")));
-    break;
+    const paths: string[] = [];
+    const rest: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      if (arg === "--file") {
+        const path = args[++i];
+        if (path === undefined) throw new Error("--file needs a path");
+        paths.push(path);
+      } else if (arg.startsWith("--file=")) {
+        paths.push(arg.slice("--file=".length));
+      } else {
+        rest.push(arg);
+      }
+    }
+    const [room, ...words] = rest;
+    if (!room || (words.length === 0 && paths.length === 0)) throw new Error("send <room> <text> | send <room> [text] --file <path>...");
+    if (paths.length === 0) {
+      print(await pickle.sendMessage(await resolveRoom(room), words.join(" ")));
+      break;
+    }
+    if (paths.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} files per message, got ${paths.length}`);
+    const files = paths.map((path) => attachmentFile(basename(path), new Uint8Array(readFileSync(path))));
+    throw new Error(
+      `${files.length} file(s) checked, nothing sent: the attachment upload request has not been captured from the iOS app yet (see docs/file-attachments.md)`,
+    );
   }
   case "phone-call": {
     const [callId, ...rest] = args;
