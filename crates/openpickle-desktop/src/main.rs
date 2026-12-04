@@ -78,8 +78,7 @@ fn main() {
                     main_window
                         .update(cx, |_, window, _| window.activate_window())
                         .ok();
-                })
-                .ok();
+                });
                 callback_commands
                     .send(openpickle_desktop::protocol::Command::CompleteKakao {
                         redirect_or_code: url,

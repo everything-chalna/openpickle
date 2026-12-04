@@ -12,6 +12,14 @@ cargo run -p openpickle-desktop --example gallery -- login
 cargo run -p openpickle-desktop --example gallery -- app   # the whole window: menu, search
 ```
 
+## Checking Korean input on Windows
+
+Run the `gallery -- app` command above to test the chat composer without signing in or sending
+messages. Select the Microsoft Korean IME, switch to Hangul mode, and use the two-set keyboard.
+Type `d` then `k`: the in-progress `ㅇ` should become `아`, not `ㅇㅏ`. Press Space to commit it,
+then type `gksrmf` and another space. The field should read `아 한글 `, just as in Notepad.
+Use keyboard input rather than paste: paste bypasses the IME.
+
 ## What it does
 
 - **Sign-in** with a phone number and the texted code, or Kakao in your browser on macOS. The app gets its own login session, so the

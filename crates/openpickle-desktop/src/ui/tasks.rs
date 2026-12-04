@@ -860,7 +860,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let pictures = cx.new(|_| Pictures::default());
             let view = TaskView::new(PATH.into(), summary, pictures, cx);
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             window.activate_window();
             view
         });
