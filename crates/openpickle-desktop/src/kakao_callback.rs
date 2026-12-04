@@ -14,11 +14,15 @@ pub fn scheme() -> &'static str {
         .0
 }
 
-/// Whether `url` is a Kakao redirect to this app. The backend additionally requires an
-/// in-memory pending verifier.
-pub fn is_callback(url: &str) -> bool {
-    url.strip_prefix(KAKAO_REDIRECT_URI)
-        .is_some_and(|query| query.starts_with('?'))
+/// The Kakao redirect in `link`, written the way the backend compares it, or `None` for any
+/// other link. The Windows shell hands the program `kakao…://oauth/?code=…`, with a slash
+/// the redirect never had. The backend additionally requires an in-memory pending verifier.
+pub fn callback(link: &str) -> Option<String> {
+    let rest = link.strip_prefix(KAKAO_REDIRECT_URI)?;
+    let query = rest.strip_prefix('/').unwrap_or(rest);
+    query
+        .starts_with('?')
+        .then(|| format!("{KAKAO_REDIRECT_URI}{query}"))
 }
 
 #[cfg(test)]
@@ -28,14 +32,28 @@ mod tests {
     #[test]
     fn only_kakao_redirects_with_a_query_are_callbacks() {
         assert_eq!(scheme(), "kakao41aae57a320049f89503212f8452b399");
-        assert!(is_callback(&format!("{KAKAO_REDIRECT_URI}?code=abc")));
-        assert!(is_callback(&format!(
-            "{KAKAO_REDIRECT_URI}?error=access_denied"
-        )));
-        assert!(!is_callback(KAKAO_REDIRECT_URI));
-        assert!(!is_callback(&format!("{KAKAO_REDIRECT_URI}x?code=abc")));
-        assert!(!is_callback("kakao0://oauth?code=abc"));
-        assert!(!is_callback("https://example.com/?code=abc"));
-        assert!(!is_callback("--kakao-login"));
+        let code = format!("{KAKAO_REDIRECT_URI}?code=abc");
+        assert_eq!(callback(&code), Some(code.clone()));
+        let denied = format!("{KAKAO_REDIRECT_URI}?error=access_denied");
+        assert_eq!(callback(&denied), Some(denied.clone()));
+        assert_eq!(callback(KAKAO_REDIRECT_URI), None);
+        assert_eq!(callback(&format!("{KAKAO_REDIRECT_URI}x?code=abc")), None);
+        assert_eq!(callback(&format!("{KAKAO_REDIRECT_URI}//?code=abc")), None);
+        assert_eq!(callback("kakao0://oauth?code=abc"), None);
+        assert_eq!(callback("https://example.com/?code=abc"), None);
+        assert_eq!(callback("--kakao-login"), None);
+    }
+
+    #[test]
+    fn the_windows_shell_slash_is_dropped() {
+        let passed = format!("{KAKAO_REDIRECT_URI}/?code=abc");
+        let canonical = callback(&passed).unwrap();
+        assert_eq!(canonical, format!("{KAKAO_REDIRECT_URI}?code=abc"));
+        assert_eq!(
+            openpickle_api::kakao::KakaoConfig::default()
+                .parse_code(&canonical)
+                .unwrap(),
+            "abc"
+        );
     }
 }

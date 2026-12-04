@@ -29,7 +29,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
-use super::is_callback;
+use super::callback;
 
 /// The listener's reply once the link is queued for the window.
 const ACCEPTED: u8 = 1;
@@ -114,8 +114,10 @@ fn receive(pipe: &File, callbacks: &UnboundedSender<String>) -> io::Result<()> {
     let Ok(line) = String::from_utf8(line) else {
         return Ok(());
     };
-    let link = line.trim_end_matches('\n');
-    if is_callback(link) && callbacks.unbounded_send(link.to_owned()).is_ok() {
+    let Some(link) = callback(line.trim_end_matches('\n')) else {
+        return Ok(());
+    };
+    if callbacks.unbounded_send(link).is_ok() {
         let mut pipe = pipe;
         pipe.write_all(&[ACCEPTED])?;
         // Disconnecting discards unread bytes; wait until the client has the reply.
@@ -232,6 +234,19 @@ mod tests {
             Err(ForwardError::Failed(_))
         ));
         assert!(received.try_next().is_err());
+    }
+
+    #[test]
+    fn a_link_from_the_windows_shell_arrives_as_the_redirect() {
+        let name = test_pipe();
+        let (callbacks, mut received) = mpsc::unbounded();
+        listen_on(&name, callbacks).unwrap();
+        forward_to(&name, &format!("{KAKAO_REDIRECT_URI}/?code=x"))
+            .unwrap_or_else(|_| panic!("link refused"));
+        assert_eq!(
+            received.try_next().unwrap(),
+            Some(format!("{KAKAO_REDIRECT_URI}?code=x"))
+        );
     }
 
     #[test]

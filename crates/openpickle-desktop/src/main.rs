@@ -17,7 +17,7 @@ fn main() {
     #[cfg(windows)]
     if let Some(link) = std::env::args()
         .nth(1)
-        .filter(|link| kakao_callback::is_callback(link))
+        .and_then(|link| kakao_callback::callback(&link))
     {
         match kakao_callback::forward(&link) {
             Ok(()) => return,
@@ -53,7 +53,7 @@ fn main() {
     let app = Application::new().with_assets(Assets);
     app.on_open_urls(move |urls| {
         for url in urls {
-            if kakao_callback::is_callback(&url) {
+            if let Some(url) = kakao_callback::callback(&url) {
                 callbacks.unbounded_send(url).ok();
             }
         }
