@@ -1,4 +1,5 @@
 import { kakaoAuthorize, exchangeKakaoCode, type KakaoConfig } from "./kakao.ts";
+import type { AttachmentFile } from "./attachment.ts";
 import { SseParser, toPickleEvent, type PickleEvent } from "./events.ts";
 import type {
   ApiErrorBody,
@@ -120,6 +121,8 @@ export interface RequestOptions {
   query?: Record<string, string | number | undefined> | URLSearchParams;
   /** Serialized as JSON. */
   body?: unknown;
+  /** A multipart form, sent as is; `fetch` sets its content type. Not combined with `body`. */
+  form?: FormData;
   headers?: Record<string, string>;
   /**
    * `bearer` (default): app identity headers and the bearer token. `app`: identity headers only.
@@ -333,7 +336,18 @@ export class PickleClient {
   async sendMessage(
     roomId: string,
     text: string,
-    options: { clientMsgId?: string; inCall?: boolean; context?: MessageContext; replyTo?: ReplyTo } = {},
+    options: {
+      clientMsgId?: string;
+      inCall?: boolean;
+      context?: MessageContext;
+      replyTo?: ReplyTo;
+      /**
+       * References of files uploaded with `uploadAttachment`, sent as `attachments` when not empty.
+       * Unverified: history shows sent messages carrying `attachments` paths, but no captured send
+       * has carried any.
+       */
+      attachments?: string[];
+    } = {},
   ): Promise<SendMessageResponse & { client_msg_id: string }> {
     const clientMsgId = options.clientMsgId ?? crypto.randomUUID();
     const response = await this.request<SendMessageResponse>(
@@ -346,10 +360,22 @@ export class PickleClient {
           in_call: options.inCall ?? false,
           context: options.context,
           reply_to: options.replyTo ?? undefined,
+          attachments: options.attachments?.length ? options.attachments : undefined,
         },
       },
     );
     return { ...response, client_msg_id: clientMsgId };
+  }
+
+  /**
+   * `POST /api/attachments/pending`, unverified (see `ATTACHMENT_UPLOAD_VERIFIED`): the path is in
+   * the iOS binary, which uploads with a multipart form. The part name `file` and the response,
+   * returned untyped, are assumptions until the request is captured.
+   */
+  uploadAttachment(file: AttachmentFile): Promise<Record<string, unknown>> {
+    const form = new FormData();
+    form.append("file", new Blob([file.bytes], { type: file.mimeType }), file.name);
+    return this.request("POST", "/api/attachments/pending", { form });
   }
 
   /** `PUT /api/rooms/{room}/read`: moves this device's read cursor. */
@@ -607,7 +633,7 @@ export class PickleClient {
     const query = queryString(options.query);
     const separator = query === "" ? "" : path.includes("?") ? "&" : "?";
     const url = this.baseUrl + path + separator + query;
-    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const body = options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
     const { signal } = options;
     const execute = async (token?: string) => {
       signal?.throwIfAborted();

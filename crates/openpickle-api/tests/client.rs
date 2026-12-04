@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mock_server::{MockServer, Reply};
+use openpickle_api::attachment::AttachmentFile;
 use openpickle_api::{
     ClientOptions, Credentials, EndPhoneCallOptions, Error, LoginSession, Method, PickleClient,
     ReplyTo, RequestOptions, SendMessageOptions, decode_access_token,
@@ -741,4 +742,67 @@ async fn kakao_and_sms_issue_the_same_session_without_bearer_or_app_proof() {
         assert_eq!(call.header("authorization"), None);
         assert_eq!(call.header("x-pickle-sign-in-flow"), Some("2"));
     }
+}
+
+#[tokio::test]
+async fn upload_attachment_posts_one_multipart_part_with_the_file() {
+    let server = MockServer::start(|_| Reply::json(200, r#"{"id":"p1"}"#)).await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+    let file = AttachmentFile::new("봄 \"소풍\".png", b"PNG".to_vec()).unwrap();
+
+    let answer = pickle.upload_attachment(&file).await.unwrap();
+
+    assert_eq!(answer["id"], "p1");
+    let request = &server.take()[0];
+    assert_eq!(
+        (request.method.as_str(), request.path.as_str()),
+        ("POST", "/api/attachments/pending")
+    );
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer synthetic-token")
+    );
+    let content_type = request.header("content-type").unwrap();
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    let expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"봄 _소풍_.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(String::from_utf8(request.body.clone()).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn send_message_only_includes_attachments_when_there_are_some() {
+    let server =
+        MockServer::start(|_| Reply::json(200, r#"{"status":"ok","responder":"chat","seq":null}"#))
+            .await;
+    let pickle = client(&server, Credentials::AccessToken("synthetic-token".into()));
+    for attachments in [Vec::new(), vec!["attachments/2026-12-04/a.png".to_owned()]] {
+        let options = SendMessageOptions {
+            client_msg_id: Some("m".into()),
+            attachments,
+            ..Default::default()
+        };
+        pickle.send_message("room", "", options).await.unwrap();
+    }
+
+    let sent: Vec<serde_json::Value> = server
+        .take()
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        sent[0],
+        serde_json::json!({ "text": "", "client_msg_id": "m", "in_call": false })
+    );
+    assert_eq!(
+        sent[1],
+        serde_json::json!({
+            "text": "",
+            "client_msg_id": "m",
+            "in_call": false,
+            "attachments": ["attachments/2026-12-04/a.png"],
+        })
+    );
 }

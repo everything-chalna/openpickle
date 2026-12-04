@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::attachment::AttachmentFile;
 use crate::events::{PickleEvent, SseFrame, SseParser};
 use crate::types::*;
 use crate::{ApiError, Error, Result};
@@ -35,6 +36,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the download of an attachment may take. A video of some hundred megabytes on a
 /// slow line needs minutes, where the 30 seconds of a call would cut it off.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How long an attachment upload may take, for the same reason as a download.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A refresh gets longer. Giving up on one that the server has already processed loses the new
 /// token, and with it the login session, so a slow answer is worth waiting for.
@@ -238,6 +242,10 @@ pub struct SendMessageOptions {
     pub context: Option<MessageContext>,
     /// The quoted message part. The outbound `reply_to` field is inferred from stored history.
     pub reply_to: Option<ReplyTo>,
+    /// References of files uploaded with [`PickleClient::upload_attachment`], sent as
+    /// `attachments` when not empty. Unverified: history shows sent messages carrying
+    /// `attachments` paths, but no captured send has carried any.
+    pub attachments: Vec<String>,
 }
 
 /// Options of [`PickleClient::end_phone_call`].
@@ -689,11 +697,53 @@ impl PickleClient {
         if let Some(reply_to) = &options.reply_to {
             body["reply_to"] = serde_json::to_value(reply_to).map_err(Error::Encode)?;
         }
+        if !options.attachments.is_empty() {
+            body["attachments"] = json!(options.attachments);
+        }
         let mut response: SendMessageResponse = self
             .request(Method::POST, &path, RequestOptions::default().json(&body)?)
             .await?;
         response.client_msg_id = client_msg_id;
         Ok(response)
+    }
+
+    /// `POST /api/attachments/pending`, unverified (see
+    /// [`ATTACHMENT_UPLOAD_VERIFIED`](crate::attachment::ATTACHMENT_UPLOAD_VERIFIED)): the path
+    /// is in the iOS binary, which uploads with a multipart form. The part name `file` and the
+    /// response, returned untyped, are assumptions until the request is captured.
+    pub async fn upload_attachment(&self, file: &AttachmentFile) -> Result<JsonObject> {
+        const PATH: &str = "/api/attachments/pending";
+        let boundary = format!("openpickle-{}", uuid::Uuid::new_v4().simple());
+        let file_name: String = file
+            .name()
+            .chars()
+            .map(|c| {
+                if matches!(c, '"' | '\r' | '\n') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {}\r\n\r\n",
+            file.mime_type()
+        )
+        .into_bytes();
+        body.extend_from_slice(file.bytes());
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let options = RequestOptions {
+            body: Some(body),
+            ..RequestOptions::default()
+        }
+        .header(
+            "content-type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )?;
+        let response = self
+            .dispatch(Method::POST, PATH, options, Some(UPLOAD_TIMEOUT))
+            .await?;
+        parse_response(Method::POST, PATH, response).await
     }
 
     /// `PUT /api/rooms/{room}/read`: moves this device's read cursor.

@@ -312,6 +312,7 @@ async fn call(client: &PickleClient, flow: &Flow, json: &Value) -> Option<Result
                 in_call: json["in_call"].as_bool().unwrap_or_default(),
                 context: json.get("context").map(from::<MessageContext>),
                 reply_to: from::<Option<ReplyTo>>(&json["reply_to"]),
+                attachments: from::<Option<Vec<String>>>(&json["attachments"]).unwrap_or_default(),
             };
             done(client.send_message(room, &s("text"), options).await)
         }

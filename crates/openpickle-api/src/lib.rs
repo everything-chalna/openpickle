@@ -3,6 +3,7 @@
 //! The wire contract is documented in `ts/README.md`; the TypeScript client in `ts/` is the
 //! reference this crate follows.
 
+pub mod attachment;
 mod client;
 pub mod events;
 pub mod kakao;
