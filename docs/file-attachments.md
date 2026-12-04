@@ -58,7 +58,7 @@ as the server words it.
 | Limit | Assumed value |
 | --- | --- |
 | Files per message | 10 |
-| Size per file | 20 MB |
+| Size per file | 20 MiB |
 | Types | JPEG, PNG, HEIC, GIF, WebP, PDF, plain text, Markdown, CSV, Word, Excel, PowerPoint |
 | Video | Not accepted |
 
@@ -73,5 +73,4 @@ as the server words it.
 
 ## Out of scope
 
-Reactions, sharing, video, pasted image data, and hiding the server's `[file attached: …]` line in
-the desktop chat.
+Reactions, sharing, video, and pasted image data.

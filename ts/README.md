@@ -149,8 +149,9 @@ methods do not establish the request format for undocumented actions.
 answer. Read the answer from `events()`. The SDK accepts [Explore offer context](#explore)
 and can send a quoted reply through `replyTo`. That option adds a top-level `reply_to` with `target_id`, `part`, `text`,
 `role`, and optional `kind` and `path`. The outbound format was inferred from stored history;
-quoted replies have not been verified against the live service. The CLI's `send <room> <text>`
-sends plain text only and does not expose quote, offer, or in-call options.
+quoted replies have not been verified against the live service. The CLI can send text, files, or both:
+`pickle send <room> [text] --file <path> [--file <path> ...]`. Use `--` before literal text
+that looks like an option. The CLI does not expose quote, offer, or in-call options.
 
 ## Phone calls
 

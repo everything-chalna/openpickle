@@ -25,7 +25,7 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
   send <room> [--] <text>      send a message; use -- before literal text; <room> may be "character"
   send <room> [text] --file <path>...
                                send files with an optional text; --file repeats, up to 10
-                               files of at most 20 MB (pictures, PDF, text and Office files);
+                               files of at most 20 MiB (pictures, PDF, text and Office files);
                                prints the send acknowledgment with the attachment paths
   phone-call <id>              read a phone call's current status and transcript
   handoff <name>               read one task's plan and progress log
