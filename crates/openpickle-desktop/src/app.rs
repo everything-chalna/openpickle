@@ -263,10 +263,7 @@ impl Shell {
                 {
                     let login = login.downgrade();
                     let commands = self.commands.clone();
-                    let scheme = openpickle_api::kakao::KAKAO_REDIRECT_URI
-                        .split_once(':')
-                        .expect("Kakao redirect scheme")
-                        .0;
+                    let scheme = crate::kakao_callback::scheme();
                     #[cfg(target_os = "macos")]
                     {
                         let (sender, receiver) = futures::channel::oneshot::channel();

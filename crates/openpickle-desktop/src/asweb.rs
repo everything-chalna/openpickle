@@ -34,11 +34,7 @@ extern "C" fn complete(url: *const c_char, error: *const c_char, context: *mut c
 /// Start a session. A start error leaves no pending callback; accepted sessions
 /// retain the callback until completion, replacement, or `cancel`.
 pub fn start(url: &str, scheme: &str, callback: Callback) -> Result<(), String> {
-    let expected = openpickle_api::kakao::KAKAO_REDIRECT_URI
-        .split_once(':')
-        .expect("Kakao redirect scheme")
-        .0;
-    if scheme != expected {
+    if scheme != crate::kakao_callback::scheme() {
         return Err("unexpected callback scheme".into());
     }
     let url = CString::new(url).map_err(|_| "invalid authorization URL")?;

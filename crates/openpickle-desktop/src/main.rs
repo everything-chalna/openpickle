@@ -2,7 +2,7 @@
 
 use futures::StreamExt;
 use gpui::{App, AppContext, Application, KeyBinding, Menu, MenuItem, actions};
-use openpickle_desktop::{app::Shell, assets::Assets, backend, ui};
+use openpickle_desktop::{app::Shell, assets::Assets, backend, kakao_callback, ui};
 
 mod kakao_login;
 
@@ -37,8 +37,7 @@ fn main() {
     let app = Application::new().with_assets(Assets);
     app.on_open_urls(move |urls| {
         for url in urls {
-            // The backend additionally requires an in-memory pending verifier.
-            if url.starts_with(&format!("{}?", openpickle_api::kakao::KAKAO_REDIRECT_URI)) {
+            if kakao_callback::is_callback(&url) {
                 callbacks.unbounded_send(url).ok();
             }
         }
