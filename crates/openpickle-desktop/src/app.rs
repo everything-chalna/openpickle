@@ -1604,6 +1604,13 @@ impl Shell {
             .duration_since(UNIX_EPOCH)
             .map_or(0., |elapsed| elapsed.as_secs_f64());
         let mut message = convert::outgoing(id.clone(), text, UNCONFIRMED_SEQ + self.sent, now);
+        for file in &files {
+            message
+                .parts
+                .push(Part::Bubble(Arc::new(crate::content::plain_text(
+                    &format!("Attachment: {}", file.name()),
+                ))));
+        }
         message.decorations.quote = reply_to.as_deref().map(convert::quoted_reply).map(Arc::new);
         let first_changed = upsert(&mut self.messages, &mut self.message_seqs, message);
         if let Some(offer) = &offer {
@@ -1918,6 +1925,45 @@ mod tests {
         shell.read_with(cx, |shell, _| {
             let parts = &shell.messages.last().unwrap().parts;
             assert_eq!(parts.last(), Some(&Part::Task("Not sent.".into())));
+        });
+    }
+
+    #[gpui::test]
+    fn file_only_send_keeps_its_name_pending_and_on_failure(cx: &mut gpui::TestAppContext) {
+        let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (updates, received) = futures::channel::mpsc::unbounded();
+        updates
+            .unbounded_send(Update::Conversation {
+                room_id: "primary".into(),
+                is_character: true,
+                can_send: true,
+                name: "Pickle".into(),
+                avatar: None,
+                messages: Vec::new(),
+            })
+            .unwrap();
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(commands, received, window, cx));
+        shell.update(cx, |shell, cx| {
+            shell.send("", None, None, vec![AttachmentFile::new("notes.txt", vec![1]).unwrap()], cx);
+            assert!(matches!(shell.messages[0].parts.as_slice(), [Part::Bubble(body)] if body.text.contains("notes.txt")));
+        });
+        let id = std::iter::from_fn(|| sent.try_recv().ok())
+            .find_map(|command| match command {
+                Command::Send { id, files, .. } if files.len() == 1 => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        updates
+            .unbounded_send(Update::SendFailed {
+                room_id: "primary".into(),
+                id,
+                reason: "Not sent.".into(),
+            })
+            .unwrap();
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(shell.messages[0].parts.as_slice(), [Part::Bubble(body), Part::Task(reason)] if body.text.contains("notes.txt") && &**reason == "Not sent."));
         });
     }
 

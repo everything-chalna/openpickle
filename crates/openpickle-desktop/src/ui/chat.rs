@@ -1,6 +1,8 @@
 //! The chat screen: header, message list, composer and tab bar.
 
 use std::{
+    collections::VecDeque,
+    io::Read,
     ops::Range,
     path::PathBuf,
     sync::Arc,
@@ -80,6 +82,10 @@ pub struct ChatView {
     reply_to: Option<Arc<ReplyTo>>,
     /// Files picked or dropped for the next message.
     attachments: Vec<Picked>,
+    paths_to_read: VecDeque<PathBuf>,
+    reading_file: bool,
+    /// Reject picker and disk-read results after a room, permission or draft change.
+    attachment_generation: u64,
     /// Why the last file was not added, or why the files cannot be sent.
     attachment_notice: Option<SharedString>,
     can_send: bool,
@@ -158,6 +164,9 @@ impl ChatView {
             input,
             reply_to: None,
             attachments: Vec::new(),
+            paths_to_read: VecDeque::new(),
+            reading_file: false,
+            attachment_generation: 0,
             attachment_notice: None,
             can_send: true,
             room_focus: cx.focus_handle(),
@@ -189,6 +198,9 @@ impl ChatView {
     }
 
     pub fn set_can_send(&mut self, can_send: bool, cx: &mut Context<Self>) {
+        if self.can_send && !can_send {
+            self.invalidate_attachment_reads();
+        }
         self.can_send = can_send;
         cx.notify();
     }
@@ -201,6 +213,7 @@ impl ChatView {
     pub fn switch_room(&mut self, can_send: bool, draft: &str, cx: &mut Context<Self>) {
         self.can_send = can_send;
         self.reply_to = None;
+        self.invalidate_attachment_reads();
         self.attachments.clear();
         self.attachment_notice = None;
         self.input.update(cx, |input, cx| input.set_text(draft, cx));
@@ -453,11 +466,12 @@ impl ChatView {
     }
 
     fn send(&mut self, input: &Entity<TextInput>, cx: &mut Context<Self>) {
-        if !self.can_send {
+        if !self.can_send || self.reading_file {
             return;
         }
         let text = input.update(cx, |input, cx| input.take(cx));
         if !text.trim().is_empty() || !self.attachments.is_empty() {
+            self.invalidate_attachment_reads();
             self.scroll_to_latest(cx);
             self.attachment_notice = None;
             cx.emit(ChatEvent::Send {
@@ -473,6 +487,7 @@ impl ChatView {
 
     /// Opens the system file picker; the files chosen join the next message.
     fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let generation = self.attachment_generation;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -481,7 +496,12 @@ impl ChatView {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                this.update(cx, |this, cx| this.add_files(paths, cx)).ok();
+                this.update(cx, |this, cx| {
+                    if this.attachment_generation == generation {
+                        this.add_files(paths, cx);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -494,19 +514,52 @@ impl ChatView {
             return;
         }
         self.attachment_notice = None;
-        for path in paths {
-            if self.attachments.len() == MAX_ATTACHMENTS {
-                self.attachment_notice =
-                    Some(format!("At most {MAX_ATTACHMENTS} files per message").into());
-                break;
-            }
-            match read_attachment(&path) {
-                Ok(file) if self.attachments.iter().any(|picked| picked.file == file) => {}
-                Ok(file) => self.attachments.push(Picked::new(file)),
-                Err(reason) => self.attachment_notice = Some(reason.into()),
-            }
+        self.paths_to_read.extend(paths);
+        if !self.reading_file {
+            self.read_next_file(cx);
         }
         cx.notify();
+    }
+
+    fn invalidate_attachment_reads(&mut self) {
+        self.attachment_generation += 1;
+        self.paths_to_read.clear();
+        self.reading_file = false;
+    }
+
+    fn read_next_file(&mut self, cx: &mut Context<Self>) {
+        self.reading_file = false;
+        let Some(path) = self.paths_to_read.pop_front() else {
+            return;
+        };
+        if self.attachments.len() >= MAX_ATTACHMENTS {
+            self.paths_to_read.clear();
+            self.attachment_notice =
+                Some(format!("At most {MAX_ATTACHMENTS} files per message").into());
+            return;
+        }
+        self.reading_file = true;
+        let generation = self.attachment_generation;
+        let read = cx
+            .background_executor()
+            .spawn(async move { read_attachment(&path).map(Picked::new) });
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |this, cx| {
+                if generation != this.attachment_generation {
+                    return;
+                }
+                match result {
+                    Ok(new) if this.attachments.iter().any(|old| old.file == new.file) => {}
+                    Ok(new) => this.attachments.push(new),
+                    Err(reason) => this.attachment_notice = Some(reason.into()),
+                }
+                this.read_next_file(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn remove_file(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -518,7 +571,10 @@ impl ChatView {
     }
 
     fn shows_attachments(&self) -> bool {
-        self.can_send && (!self.attachments.is_empty() || self.attachment_notice.is_some())
+        self.can_send
+            && (self.reading_file
+                || !self.attachments.is_empty()
+                || self.attachment_notice.is_some())
     }
 
     /// How many strips (a reply, the attached files) sit above the composer.
@@ -805,6 +861,7 @@ impl ChatView {
                 .child(
                     div()
                         .id(("remove-attachment", index))
+                        .debug_selector(move || format!("remove-attachment-{index}"))
                         .size(px(22.))
                         .flex_none()
                         .flex()
@@ -823,19 +880,32 @@ impl ChatView {
             .px(px(8.))
             .gap(px(6.))
             .justify_start()
-            .overflow_hidden()
-            .children(chips)
-            .children(self.attachment_notice.clone().map(|notice| {
+            .children(
+                self.attachment_notice
+                    .clone()
+                    .or_else(|| self.reading_file.then(|| "Reading files…".into()))
+                    .map(|notice| {
+                        div()
+                            .max_w(px(220.))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(notice)
+                    }),
+            )
+            .child(
                 div()
-                    .flex_shrink_0()
-                    .max_w(px(250.))
+                    .id("attachment-chips")
+                    .debug_selector(|| "attachment-chips".into())
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .px(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme::color(theme::TEXT_MUTED))
-                    .child(notice)
-            }))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_x_scroll()
+                    .children(chips),
+            )
     }
 
     fn bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -849,7 +919,11 @@ impl ChatView {
             .flex()
             .items_center()
             .justify_center();
-        let action = if has_text {
+        let action = if self.reading_file {
+            action
+                .opacity(0.5)
+                .child(icon("arrow-up", 19., theme::CHROME))
+        } else if has_text {
             action
                 .cursor_pointer()
                 .child(icon("arrow-up", 19., theme::CHROME))
@@ -1007,12 +1081,28 @@ fn read_attachment(path: &std::path::Path) -> Result<AttachmentFile, String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     let unreadable = |error: std::io::Error| format!("{name}: {error}");
-    let len = std::fs::metadata(path).map_err(unreadable)?.len();
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // A dropped FIFO must not wait for a writer just to inspect the opened file.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options.open(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(format!("{name}: choose a regular file"));
+    }
+    let len = metadata.len();
     if len > MAX_ATTACHMENT_BYTES as u64 {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
         return Err(AttachmentRejected::TooLarge { name, len }.to_string());
     }
-    let bytes = std::fs::read(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ATTACHMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
     AttachmentFile::new(name, bytes).map_err(|rejected| rejected.to_string())
 }
 
@@ -1690,15 +1780,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn all_picked_files_can_be_reached_and_removed(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, &[]);
+        view.update(cx, |view, cx| {
+            view.attachments = (0..MAX_ATTACHMENTS)
+                .map(|index| {
+                    Picked::new(
+                        AttachmentFile::new(format!("report-{index}.pdf"), vec![1]).unwrap(),
+                    )
+                })
+                .collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let strip = cx.debug_bounds("attachment-chips").unwrap();
+        cx.simulate_event(ScrollWheelEvent {
+            position: strip.center(),
+            delta: ScrollDelta::Pixels(point(px(-3000.), px(0.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        let last = cx.debug_bounds("remove-attachment-9").unwrap().center();
+        assert!(strip.contains(&last));
+        cx.simulate_click(last, Modifiers::none());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.attachments.len(), MAX_ATTACHMENTS - 1);
+            assert!(
+                view.attachments
+                    .iter()
+                    .all(|entry| entry.file.name() != "report-9.pdf")
+            );
+        });
+    }
+
+    #[gpui::test]
     fn picked_files_are_checked_and_sent_with_the_text(cx: &mut TestAppContext) {
         use std::{cell::RefCell, rc::Rc};
         let dir = std::env::temp_dir().join(format!("openpickle-attach-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let note = dir.join("메모.txt");
-        let photo = dir.join("photo.png");
+        let photo = dir.join("photo.gif");
         let program = dir.join("tool.exe");
         std::fs::write(&note, "hello").unwrap();
-        std::fs::write(&photo, "png").unwrap();
+        // A one-pixel GIF: the background read now lets the preview render before sending.
+        std::fs::write(&photo, b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;").unwrap();
         std::fs::write(&program, "x").unwrap();
 
         let (view, cx) = open(cx, &[]);
@@ -1716,6 +1842,12 @@ mod tests {
         view.update(cx, |view, cx| {
             view.switch_room(true, "이거 봐줘", cx);
             view.add_files(vec![note.clone(), program.clone(), note.clone()], cx);
+            let input = view.input.clone();
+            view.send(&input, cx);
+            assert_eq!(view.draft(cx), "이거 봐줘");
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
             let names: Vec<&str> = view
                 .attachments
                 .iter()
@@ -1735,14 +1867,28 @@ mod tests {
             view.send(&input, cx);
             assert_eq!(view.strips(), 0);
             view.add_files(vec![photo.clone()], cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
             assert!(view.attachments[0].picture.is_some());
+            let input = view.input.clone();
             view.send(&input, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_files(vec![note.clone(), photo.clone()], cx);
+            view.switch_room(true, "new room", cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(view.attachments.is_empty());
+            assert!(!view.reading_file);
+            assert_eq!(view.draft(cx), "new room");
         });
         assert_eq!(
             *sent.borrow(),
             [
                 ("이거 봐줘".to_owned(), vec!["메모.txt".to_owned()]),
-                (String::new(), vec!["photo.png".to_owned()]),
+                (String::new(), vec!["photo.gif".to_owned()]),
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
