@@ -8,6 +8,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+# gpui 0.2.2 on crates.io predates zed-industries/zed#41259 and #46545 (Windows IME).
+[patch.crates-io]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "af6385a29355dd2859e9751ebd76e418dd6a249a" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

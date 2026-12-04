@@ -57,7 +57,7 @@ pub fn play(step: &str, window: &mut Window, cx: &mut App) {
         }
         "focus" => {
             let handle = chat(window, cx).focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         }
         "quit" => cx.quit(),
         "shot" => shoot(value, window),

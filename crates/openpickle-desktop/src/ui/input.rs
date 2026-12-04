@@ -629,6 +629,8 @@ impl Element for TextElement {
             line.paint(
                 point(bounds.left() - scroll_x, bounds.top()),
                 window.line_height(),
+                gpui::TextAlign::Left,
+                None,
                 window,
                 cx,
             )
@@ -686,6 +688,33 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn hangul_preedit_replaces_the_mark_until_the_syllable_is_committed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (field, cx) = cx.add_window_view(|_, cx| TextInput::new("", cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("🙂", cx);
+                field.replace_and_mark_text_in_range(None, "ㅇ", Some(1..1), window, cx);
+                field.replace_and_mark_text_in_range(None, "아", Some(1..1), window, cx);
+                assert_eq!(field.text(), "🙂아");
+                assert_eq!(field.marked_text_range(window, cx), Some(2..3));
+
+                field.replace_and_mark_text_in_range(None, "안", Some(1..1), window, cx);
+                // The next vowel moves the final consonant into the next syllable.
+                // Windows can send the committed result and the new preedit together.
+                field.replace_text_in_range(None, "아", window, cx);
+                field.replace_and_mark_text_in_range(None, "나", Some(1..1), window, cx);
+                assert_eq!(field.text(), "🙂아나");
+                assert_eq!(field.marked_text_range(window, cx), Some(3..4));
+                field.replace_text_in_range(None, "나", window, cx);
+                assert_eq!(field.text(), "🙂아나");
+                assert_eq!(field.marked_text_range(window, cx), None);
+            });
+        });
+    }
 
     /// The selection of each case must be usable to slice the field's text.
     fn selection(

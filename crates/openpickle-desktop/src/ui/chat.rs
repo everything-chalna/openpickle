@@ -614,7 +614,7 @@ impl ChatView {
             && let Some(reply) = self.menu.as_ref().and_then(|m| m.reply_target.clone())
         {
             self.reply_to = Some(reply);
-            window.focus(&self.input.focus_handle(cx));
+            window.focus(&self.input.focus_handle(cx), cx);
         }
     }
 
@@ -798,7 +798,7 @@ impl ChatView {
                     .child(icon("x", 15., theme::TEXT_MUTED))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.reply_to = None;
-                        window.focus(&this.input.focus_handle(cx));
+                        window.focus(&this.input.focus_handle(cx), cx);
                         cx.notify();
                     })),
             )
@@ -1261,7 +1261,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let pictures = cx.new(|_| Pictures::default());
             let view = ChatView::new(pictures, cx);
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             window.activate_window();
             view
         });

@@ -364,7 +364,7 @@ mod tests {
         cx.update(crate::ui::bind_keys);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = SearchView::new(cx);
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             view
         });
         let asked = Rc::new(RefCell::new(Vec::new()));

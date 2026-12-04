@@ -80,7 +80,7 @@ impl LoginView {
         self.step = Step::Code(phone.into());
         self.busy = false;
         self.error = None;
-        window.focus(&self.code.focus_handle(cx));
+        window.focus(&self.code.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -119,7 +119,7 @@ impl LoginView {
         };
         self.busy = false;
         self.error = None;
-        window.focus(&self.phone.focus_handle(cx));
+        window.focus(&self.phone.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -180,7 +180,7 @@ impl LoginView {
             cx.emit(LoginEvent::CancelKakao);
         }
         self.code.update(cx, |code, cx| code.set_text("", cx));
-        window.focus(&self.phone.focus_handle(cx));
+        window.focus(&self.phone.focus_handle(cx), cx);
         self.kakao_cancelled(cx);
     }
 }
