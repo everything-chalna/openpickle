@@ -342,7 +342,6 @@ pub(crate) fn message_with_reactions<'a>(
     reactions: impl IntoIterator<Item = &'a Reaction>,
 ) -> Message {
     let text = without_file_notes(item.text.as_deref().unwrap_or_default(), item);
-    let text = text.as_ref();
     let (side, parts) = match item.role.as_str() {
         "user" => (Side::Mine, bubbles(text, false)),
         "agent_request" => (
@@ -462,20 +461,32 @@ pub(crate) fn message_with_reactions<'a>(
     }
 }
 
-/// The text without the `[file attached: <path>]` line the server appends for each document in
-/// `files`; the document shows as a card instead.
-fn without_file_notes<'a>(text: &'a str, item: &HistoryItem) -> std::borrow::Cow<'a, str> {
-    let files = item.files.as_deref().unwrap_or_default();
-    let is_note = |line: &str| {
-        files
-            .iter()
-            .any(|path| line.trim() == format!("[file attached: {path}]"))
+pub(crate) fn file_note_path(line: &str) -> Option<&str> {
+    line.strip_prefix("[file attached: ")?.strip_suffix(']')
+}
+
+/// Hide only the trailing lines the server adds for documents shown as cards.
+fn without_file_notes<'a>(text: &'a str, item: &HistoryItem) -> &'a str {
+    let Some(files) = &item.files else {
+        return text;
     };
-    if !text.lines().any(is_note) {
-        return text.into();
+    if item.role != "user" || files.is_empty() {
+        return text;
     }
-    let kept: Vec<&str> = text.lines().filter(|line| !is_note(line)).collect();
-    kept.join("\n").trim_end().to_owned().into()
+    let mut remaining: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut body = text;
+    while !remaining.is_empty() {
+        let tail = body.trim_end_matches(['\r', '\n']);
+        let (before, line) = tail.rsplit_once('\n').unwrap_or(("", tail));
+        let Some(path) = file_note_path(line) else {
+            break;
+        };
+        if !remaining.remove(path) {
+            break;
+        }
+        body = before.trim_end_matches(['\r', '\n']);
+    }
+    body
 }
 
 pub(crate) fn quoted_reply(reply: &ReplyTo) -> Quote {
@@ -797,6 +808,21 @@ mod tests {
         assert!(files.contains(&("보고서.pdf", "PDF · 12 pages · 1.5 MB")));
         assert!(files.contains(&("표.xlsx", "XLSX · 20 KB")));
         assert!(listed.iter().all(|a| a.kind == AttachmentKind::File));
+    }
+
+    #[test]
+    fn quoted_file_notes_remain_in_the_message_body() {
+        let path = "attachments/sample.pdf";
+        let user =
+            item(serde_json::json!({"role":"user", "files":[path], "id":"u", "seq":1, "at":1.0}));
+        let marker = format!("[file attached: {path}]");
+        let original = format!("For reference:\n{marker}");
+        assert_eq!(
+            without_file_notes(&format!("{original}\n{marker}"), &user),
+            original
+        );
+        let no_suffix = format!("{marker}\nstays in the quote");
+        assert_eq!(without_file_notes(&no_suffix, &user), no_suffix);
     }
 
     #[test]

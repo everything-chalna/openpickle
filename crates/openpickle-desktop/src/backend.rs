@@ -420,28 +420,8 @@ struct HistoryLog {
 }
 
 impl HistoryLog {
-    /// Raised when the app starts reading a field that logs written by earlier versions left
-    /// out, such as the `files` of a sent document. A log without the current format beside
-    /// it is dropped, and the room's history is read again from the start. The log keeps its
-    /// name, which the `pickle-sessions` skill reads.
-    const FORMAT: u32 = 2;
-
     fn new(store: &Store, room_id: &str) -> Self {
         let name = format!("room-{room_id}.jsonl");
-        let format_name = format!("{name}.format");
-        if store.cached::<u32>(&format_name) != Some(Self::FORMAT) {
-            let dropped = [name.clone(), Self::archive_rescan_name(&name)]
-                .iter()
-                .all(
-                    |stale| match std::fs::remove_file(store.cache_path(stale)) {
-                        Ok(()) => true,
-                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                    },
-                );
-            if dropped {
-                store.cache(&format_name, &Self::FORMAT).ok();
-            }
-        }
         let archive_rescan = store
             .cached(&Self::archive_rescan_name(&name))
             .unwrap_or(false);
@@ -503,6 +483,33 @@ impl HistoryLog {
     }
 }
 
+/// Older logs omitted `files` but kept the server's trailing notes and their file metadata.
+/// Recover only corroborated paths on replay; a note someone typed is still ordinary text.
+fn restore_cached_files(item: &mut HistoryItem) {
+    if item.role != "user" || item.files.is_some() {
+        return;
+    }
+    let (Some(text), Some(meta)) = (&item.text, &item.file_meta) else {
+        return;
+    };
+    let mut files = Vec::new();
+    for line in text.lines().rev() {
+        let Some(path) = convert::file_note_path(line)
+            .and_then(|path| meta.get_key_value(path).map(|(key, _)| key))
+        else {
+            break;
+        };
+        if files.contains(path) {
+            break;
+        }
+        files.push(path.clone());
+    }
+    if !files.is_empty() {
+        files.reverse();
+        item.files = Some(files);
+    }
+}
+
 /// The open room as the server described it.
 #[derive(Default)]
 struct Conversation {
@@ -529,7 +536,8 @@ impl Conversation {
             ..Default::default()
         };
         log.replay(|record| match record {
-            Record::Item(item) => {
+            Record::Item(mut item) => {
+                restore_cached_files(&mut item);
                 conversation.items.insert(item.id.clone(), *item);
             }
             Record::Card(state) => {
@@ -3949,9 +3957,6 @@ mod tests {
             store.save_session(&previous).unwrap();
             store.cache("room.json", &"previous-room").unwrap();
             store
-                .cache("room-previous-room.jsonl.format", &HistoryLog::FORMAT)
-                .unwrap();
-            store
                 .cache(
                     "identity.json",
                     &Identity {
@@ -4260,9 +4265,6 @@ mod tests {
         let server = HistoryServer::start();
         let (mut live, _) = fixture_live("repair-archive", &server);
         let path = live.store.cache_path("room-primary.jsonl");
-        live.store
-            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
-            .unwrap();
         std::fs::write(
             path,
             b"{\"t\":\"synced\",\"v\":30}\ninvalid archived row\n{\"t\":\"item\",\"v\":{\"id\":\"older\",\"role\":\"assistant\",\"seq\":5,\"at\":1.0}}\n",
@@ -4303,9 +4305,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::at(root).unwrap();
         let path = store.cache_path("room-primary.jsonl");
-        store
-            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
-            .unwrap();
         let prefix = b"{\"t\":\"synced\",\"v\":7}\n";
         std::fs::write(&path, [prefix.as_slice(), b"{\"t\":\"item\""].concat()).unwrap();
 
@@ -4317,28 +4316,39 @@ mod tests {
     }
 
     #[test]
-    fn a_log_from_an_earlier_format_is_dropped_and_read_again() {
-        let root = std::env::temp_dir().join(format!(
-            "openpickle-test-history-old-format-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = Store::at(root).unwrap();
+    fn legacy_log_recovers_sent_documents_offline_without_rewriting_history() {
+        let root =
+            std::env::temp_dir().join(format!("openpickle-test-legacy-{}", uuid::Uuid::new_v4()));
+        let store = Store::at(root.clone()).unwrap();
         let path = store.cache_path("room-primary.jsonl");
-        std::fs::write(&path, b"{\"t\":\"synced\",\"v\":586}\n").unwrap();
+        let bytes = br#"{"t":"item","v":{"id":"docs","role":"user","seq":4,"at":1,"text":"Read these\n[file attached: attachments/z.pdf]\n[file attached: attachments/a.pdf]","file_meta":{"attachments/a.pdf":{"name":"a.pdf","size":2},"attachments/z.pdf":{"name":"z.pdf","size":1}}}}
+{"t":"item","v":{"id":"plain","role":"user","seq":5,"at":1,"text":"[file attached: attachments/z.pdf]"}}
+{"t":"item","v":{"id":"body","role":"user","seq":6,"at":1,"text":"[file attached: attachments/z.pdf]\nI typed this.","file_meta":{"attachments/z.pdf":{"name":"z.pdf","size":1}}}}
+{"t":"synced","v":6}
+"#;
+        std::fs::write(&path, bytes).unwrap();
         store
             .cache("room-primary.jsonl.archive-rescan", &true)
             .unwrap();
 
         let loaded = Conversation::load(&store, "primary");
-        assert_eq!(loaded.synced, 0);
-        assert!(
-            !store
-                .cache_path("room-primary.jsonl.archive-rescan")
-                .exists()
+        assert_eq!(loaded.synced, 6);
+        assert_eq!(
+            loaded
+                .attachments()
+                .iter()
+                .map(|a| a.path.as_str())
+                .collect::<Vec<_>>(),
+            ["attachments/z.pdf", "attachments/a.pdf"]
         );
-        loaded.log.unwrap().append(&[Record::Synced(7)]);
+        assert_eq!(loaded.items["plain"].files, None);
+        assert_eq!(loaded.items["body"].files, None);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut log = loaded.log.unwrap();
+        assert!(log.archive_rescan);
+        log.append(&[Record::Synced(7)]);
         assert_eq!(Conversation::load(&store, "primary").synced, 7);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4350,9 +4360,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::at(root).unwrap();
         let path = store.cache_path("room-primary.jsonl");
-        store
-            .cache("room-primary.jsonl.format", &HistoryLog::FORMAT)
-            .unwrap();
         let data = b"{\"t\":\"synced\",\"v\":1}\ninvalid\n{\"t\":\"synced\",\"v\":3}\n";
         std::fs::write(&path, data).unwrap();
         let temporary = path.with_extension("repair");
