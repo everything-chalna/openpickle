@@ -50,7 +50,7 @@ impl LoginView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let phone = cx.new(|cx| TextInput::new("010-1234-5678", cx));
         let code = cx.new(|cx| TextInput::new("6-digit code", cx));
-        let redirect = cx.new(|cx| TextInput::new("kakao…://oauth?code=… or the code", cx));
+        let redirect = cx.new(|cx| TextInput::new("Or paste the kakao… address", cx));
         let on_input = |this: &mut Self,
                         _: Entity<TextInput>,
                         event: &InputEvent,
@@ -161,10 +161,7 @@ impl LoginView {
                     self.error = None;
                     cx.emit(LoginEvent::CompleteKakao(pasted));
                 } else {
-                    self.error = Some(
-                        "Paste the whole kakao… address the browser stopped at, or only its code."
-                            .into(),
-                    );
+                    self.error = Some("Paste the whole kakao… address, or only its code.".into());
                 }
             }
             Step::Phone { .. } => match normalize_phone(self.phone.read(cx).text()) {
@@ -251,7 +248,7 @@ impl Render for LoginView {
         let waiting = matches!(self.step, Step::Kakao);
         let (prompt, input, action): (SharedString, _, _) = match &self.step {
             Step::Kakao => (
-                "Complete sign-in in your browser. If it does not come back here, paste the kakao… address it stopped at, or its code.".into(),
+                "Complete sign-in in your browser…".into(),
                 field("redirect", &self.redirect),
                 "Finish sign-in",
             ),
