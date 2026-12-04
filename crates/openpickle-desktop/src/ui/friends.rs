@@ -286,7 +286,7 @@ impl Render for FriendsView {
                         .items_center()
                         .gap(px(10.))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            window.focus(&this.search.focus_handle(cx));
+                            window.focus(&this.search.focus_handle(cx), cx);
                         }))
                         .child(icon("search", 18., theme::TEXT))
                         .child(self.search.clone());
@@ -336,7 +336,7 @@ impl Render for FriendsView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 // Escape leaves the search field.
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }))
             .bg(theme::color(theme::PAGE))

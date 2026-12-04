@@ -413,7 +413,7 @@ impl Shell {
                         );
                     });
                     if self.tab == Tab::Chat && !self.searching() {
-                        window.focus(&chat.focus_handle(cx));
+                        window.focus(&chat.focus_handle(cx), cx);
                     }
                 }
                 self.show_active_task(cx);
@@ -869,7 +869,7 @@ impl Shell {
             };
             this.commands.send(command).ok();
         }));
-        window.focus(&login.focus_handle(cx));
+        window.focus(&login.focus_handle(cx), cx);
         self.screen = Screen::Login(login);
         cx.notify();
     }
@@ -901,7 +901,7 @@ impl Shell {
                 }
             }),
         );
-        window.focus(&chat.focus_handle(cx));
+        window.focus(&chat.focus_handle(cx), cx);
         self.screen = Screen::Chat(chat);
         cx.notify();
     }
@@ -1114,7 +1114,7 @@ impl Shell {
                 _ => chat.focus_handle(cx),
             }
         };
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.report_reading(window);
         cx.notify();
     }
@@ -1145,7 +1145,7 @@ impl Shell {
                 DrawerEvent::Close => this.close_over(window, cx),
             }),
         );
-        window.focus(&drawer.focus_handle(cx));
+        window.focus(&drawer.focus_handle(cx), cx);
         self.set_over(Some(Over::Drawer(drawer)));
         self.commands.send(Command::LoadPhoneCalls).ok();
         self.report_reading(window);
@@ -1205,7 +1205,7 @@ impl Shell {
             window,
             |this, _, TaskEvent::Close, window, cx| this.close_over(window, cx),
         ));
-        window.focus(&view.focus_handle(cx));
+        window.focus(&view.focus_handle(cx), cx);
         self.set_over(Some(Over::Task(view)));
         self.report_reading(window);
         if self
@@ -1267,7 +1267,7 @@ impl Shell {
                     }
                 }),
             );
-        window.focus(&view.focus_handle(cx));
+        window.focus(&view.focus_handle(cx), cx);
         self.set_over(Some(Over::Phone(view)));
         if let Some(call_id) = call_id {
             self.request_phone_call(&call_id, cx);
@@ -1286,7 +1286,7 @@ impl Shell {
             window,
             |this, _, InviteEvent::Close, window, cx| this.close_over(window, cx),
         ));
-        window.focus(&sheet.focus_handle(cx));
+        window.focus(&sheet.focus_handle(cx), cx);
         self.set_over(Some(Over::Invite(sheet)));
         self.report_reading(window);
         self.commands.send(Command::LoadSocial).ok();
@@ -1341,7 +1341,7 @@ impl Shell {
                 search
             }
         };
-        window.focus(&search.focus_handle(cx));
+        window.focus(&search.focus_handle(cx), cx);
         self._over_events = None;
         let was_open = self.searching();
         self.set_over(Some(Over::Search));
@@ -1509,7 +1509,7 @@ impl Shell {
                 }
             },
         ));
-        window.focus(&preview.focus_handle(cx));
+        window.focus(&preview.focus_handle(cx), cx);
         self.set_over(Some(Over::Attachment(preview.clone())));
         preview.update(cx, |view, cx| {
             if download_now {
@@ -1543,7 +1543,7 @@ impl Shell {
             self.after_primary = None;
             if let Screen::Chat(chat) = &self.screen {
                 chat.update(cx, |chat, cx| chat.set_can_send(self.can_send, cx));
-                window.focus(&chat.focus_handle(cx));
+                window.focus(&chat.focus_handle(cx), cx);
             }
             self.notice =
                 Some("OpenPickle has stopped. Reopen the app to load this conversation.".into());

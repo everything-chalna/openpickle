@@ -719,7 +719,7 @@ fn main() {
             let window: AnyWindowHandle = if login {
                 cx.open_window(ui::window_options(cx), |window, cx| {
                     let view = cx.new(LoginView::new);
-                    window.focus(&view.focus_handle(cx));
+                    window.focus(&view.focus_handle(cx), cx);
                     view
                 })
                 .unwrap()
@@ -741,7 +741,7 @@ fn main() {
                             cx,
                         )
                     });
-                    window.focus(&view.focus_handle(cx));
+                    window.focus(&view.focus_handle(cx), cx);
                     view
                 })
                 .unwrap()
@@ -757,7 +757,7 @@ fn main() {
                         }
                         view
                     });
-                    window.focus(&view.focus_handle(cx));
+                    window.focus(&view.focus_handle(cx), cx);
                     view
                 })
                 .unwrap()
@@ -778,7 +778,7 @@ fn main() {
                         view.show(task_expanded, task_plan, cx);
                         view
                     });
-                    window.focus(&view.focus_handle(cx));
+                    window.focus(&view.focus_handle(cx), cx);
                     view
                 })
                 .unwrap()
@@ -912,7 +912,7 @@ fn main() {
                             view.set_rows(rows, cx);
                             view
                         });
-                        window.focus(&view.focus_handle(cx));
+                        window.focus(&view.focus_handle(cx), cx);
                         // GPUI draws the first frame while opening the window; this runs when the
                         // display asks for the next one.
                         window.on_next_frame(move |_, _| {
