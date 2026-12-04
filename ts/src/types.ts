@@ -374,7 +374,8 @@ export interface HistoryItem {
     kind: Open<"choice" | "card" | "otp">;
     question?: string;
     options?: { id: string; label: string }[];
-    images?: string[];
+    /** One image per option, by index; `null` for an option without a picture. */
+    images?: (string | null)[];
     recommended?: number;
     service?: string;
   };
