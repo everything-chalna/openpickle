@@ -294,6 +294,28 @@ pub struct LoginSessionIssued {
     pub login_session_token: String,
 }
 
+/// The result of exchanging a Kakao ID token with Pickle.
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KakaoLoginOutcome {
+    /// Pickle accepted the Kakao identity and requires a phone verification step.
+    PhoneVerificationRequired { identity_ticket: String },
+    /// Pickle issued a session with the same token fields as phone sign-in.
+    #[serde(untagged, deserialize_with = "deserialize_kakao_session")]
+    Issued(LoginSessionIssued),
+}
+
+fn deserialize_kakao_session<'de, D>(deserializer: D) -> Result<LoginSessionIssued, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let session = LoginSessionIssued::deserialize(deserializer)?;
+    if session.status == "phone_verification_required" {
+        return Err(serde::de::Error::missing_field("identity_ticket"));
+    }
+    Ok(session)
+}
+
 // ---- Profile and character ----
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -437,8 +459,9 @@ pub struct AgentRequest {
     pub question: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<RequestOption>>,
+    /// One image per option, by index. An option without a picture is JSON `null`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<String>>,
+    pub images: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1177,7 +1200,46 @@ pub struct LogStoreListings {
 
 #[cfg(test)]
 mod tests {
-    use super::Character;
+    use super::{Character, HistoryDelta};
+
+    /// Wire shape seen in a live history delta: a `choice` request with five options whose last
+    /// option has no picture, so `images` ends in `null`. With `Vec<String>` that one message
+    /// failed the whole delta, and the desktop stopped catching up at that page for good.
+    #[test]
+    fn a_choice_with_an_option_without_a_picture_decodes() {
+        let delta: HistoryDelta = serde_json::from_str(
+            r#"{
+                "v": 1,
+                "items": [{
+                    "role": "agent_request", "id": "r1", "at": 1795000000.5, "seq": 24970,
+                    "request": {
+                        "kind": "choice", "question": "q",
+                        "options": [
+                            {"id": "a", "label": "A"}, {"id": "b", "label": "B"},
+                            {"id": "c", "label": "C"}, {"id": "d", "label": "D"},
+                            {"id": "e", "label": "E"}
+                        ],
+                        "images": ["browser/a.png", "browser/b.png", "browser/c.png", "browser/d.png", null],
+                        "recommended": 0
+                    }
+                }],
+                "reactions": [], "card_states": [],
+                "next_after": 24970, "has_more": false, "head_seq": 24970,
+                "log_epoch": "e", "projection_version": 6, "read_seq": 24970
+            }"#,
+        )
+        .expect("a null image must not fail the delta");
+        let images = delta.items[0]
+            .request
+            .as_ref()
+            .unwrap()
+            .images
+            .as_ref()
+            .unwrap();
+        assert_eq!(images.len(), 5, "images stay aligned with options");
+        assert_eq!(images[0].as_deref(), Some("browser/a.png"));
+        assert_eq!(images[4], None);
+    }
 
     /// Wire shape measured from a live `GET /api/character` for a jaum character:
     /// `critter_species_name` and `critter_drawn_at` are JSON `null`. Those used to be

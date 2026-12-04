@@ -243,6 +243,11 @@ export interface LoginSessionIssued extends LoginSessionRefresh {
   user_id: string;
 }
 
+export type KakaoLoginOutcome = LoginSessionIssued | {
+  status: "phone_verification_required";
+  identity_ticket: string;
+};
+
 // ---- Profile and character ----
 
 export interface Profile {
@@ -381,7 +386,8 @@ export interface HistoryItem {
     kind: Open<"choice" | "card" | "otp">;
     question?: string;
     options?: { id: string; label: string }[];
-    images?: string[];
+    /** One image per option, by index; `null` for an option without a picture. */
+    images?: (string | null)[];
     recommended?: number;
     service?: string;
   };
