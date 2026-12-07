@@ -2,7 +2,7 @@
 
 use futures::StreamExt;
 use gpui::{App, AppContext, Application, KeyBinding, Menu, MenuItem, actions};
-use openpickle_desktop::{app::Shell, assets::Assets, backend, ui};
+use openpickle_desktop::{app::Shell, assets::Assets, backend, kakao_callback, ui};
 
 mod kakao_login;
 
@@ -10,11 +10,23 @@ actions!(openpickle, [Quit]);
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--kakao-login") {
-        if let Err(error) = kakao_login::run() {
-            eprintln!("{error}");
-            std::process::exit(1);
+        std::process::exit(kakao_login::run());
+    }
+    // Windows starts a new process for each Kakao callback link. The pending sign-in lives in
+    // the instance already running, so a link is useful only there.
+    #[cfg(windows)]
+    if let Some(link) = std::env::args()
+        .nth(1)
+        .and_then(|link| kakao_callback::callback(&link))
+    {
+        match kakao_callback::forward(&link) {
+            Ok(()) => return,
+            Err(kakao_callback::ForwardError::NoInstance) => {}
+            Err(kakao_callback::ForwardError::Failed(error)) => {
+                eprintln!("Could not pass the Kakao callback to OpenPickle: {error}");
+                std::process::exit(1);
+            }
         }
-        return;
     }
     // Started before GPUI so the cached conversation loads while the window is being created.
     let backend::Backend {
@@ -25,7 +37,7 @@ fn main() {
         Ok(backend) => backend,
         Err(backend::StartError::AlreadyRunning) => {
             eprintln!("OpenPickle is already running.");
-            return;
+            std::process::exit(1);
         }
         Err(backend::StartError::Store(error)) => {
             eprintln!("OpenPickle cannot use its data folder: {error}");
@@ -34,11 +46,14 @@ fn main() {
     };
     let callback_commands = commands.clone();
     let (callbacks, mut callback_urls) = futures::channel::mpsc::unbounded();
+    #[cfg(windows)]
+    if let Err(error) = kakao_callback::listen(callbacks.clone()) {
+        eprintln!("OpenPickle cannot receive Kakao callbacks: {error}");
+    }
     let app = Application::new().with_assets(Assets);
     app.on_open_urls(move |urls| {
         for url in urls {
-            // The backend additionally requires an in-memory pending verifier.
-            if url.starts_with(&format!("{}?", openpickle_api::kakao::KAKAO_REDIRECT_URI)) {
+            if let Some(url) = kakao_callback::callback(&url) {
                 callbacks.unbounded_send(url).ok();
             }
         }

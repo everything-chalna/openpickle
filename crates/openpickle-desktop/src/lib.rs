@@ -6,6 +6,7 @@ pub mod backend;
 pub mod content;
 pub mod convert;
 pub(crate) mod dock_icon;
+pub mod kakao_callback;
 pub mod model;
 pub mod phone;
 pub mod profile;

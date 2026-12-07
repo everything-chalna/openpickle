@@ -43,6 +43,12 @@ use crate::{
     },
 };
 
+#[cfg(not(windows))]
+const UNREGISTERED_KAKAO_CALLBACK: &str = "Could not register the Kakao callback. Install and launch OpenPickle.app on macOS 12 or later, then try again.";
+#[cfg(windows)]
+const UNREGISTERED_KAKAO_CALLBACK: &str =
+    "Could not register OpenPickle for the Kakao callback in the Windows registry.";
+
 enum Screen {
     /// Nothing is known yet; the backend answers within the first frames.
     Starting,
@@ -263,10 +269,7 @@ impl Shell {
                 {
                     let login = login.downgrade();
                     let commands = self.commands.clone();
-                    let scheme = openpickle_api::kakao::KAKAO_REDIRECT_URI
-                        .split_once(':')
-                        .expect("Kakao redirect scheme")
-                        .0;
+                    let scheme = crate::kakao_callback::scheme();
                     #[cfg(target_os = "macos")]
                     {
                         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -317,21 +320,27 @@ impl Shell {
                             return;
                         }
                     }
+                    #[cfg(not(windows))]
                     let registration = cx.register_url_scheme(scheme);
+                    #[cfg(windows)]
+                    let registration = Task::ready(crate::kakao_callback::register(scheme));
                     cx.spawn(async move |_, cx| {
                         let registered = registration.await.is_ok();
-                        login.update(cx, |login, cx| {
-                            if !login.is_kakao_attempt(attempt) {
-                                return;
-                            }
-                            if registered {
-                                cx.open_url(&url);
-                            } else {
-                                commands.send(Command::CancelKakao).ok();
-                                login.failed("Could not register the Kakao callback. Install and launch OpenPickle.app on macOS 12 or later, then try again.", cx);
-                            }
-                        }).ok();
-                    }).detach();
+                        login
+                            .update(cx, |login, cx| {
+                                if !login.is_kakao_attempt(attempt) {
+                                    return;
+                                }
+                                if registered {
+                                    cx.open_url(&url);
+                                } else {
+                                    commands.send(Command::CancelKakao).ok();
+                                    login.failed(UNREGISTERED_KAKAO_CALLBACK, cx);
+                                }
+                            })
+                            .ok();
+                    })
+                    .detach();
                 }
             }
             Update::KakaoPhoneVerificationRequired { attempt } => {
@@ -873,6 +882,9 @@ impl Shell {
                     crate::asweb::cancel();
                     Command::CancelKakao
                 }
+                LoginEvent::CompleteKakao(pasted) => Command::CompleteKakao {
+                    redirect_or_code: pasted.clone(),
+                },
                 LoginEvent::RequestCode(phone) => Command::RequestCode(phone.clone()),
                 LoginEvent::VerifyCode(code) => Command::VerifyCode(code.clone()),
             };
