@@ -481,6 +481,47 @@ The Kakao login result is either a login session or `phone_verification_required
 with an `identity_ticket`. Check `"identity_ticket" in result` before using the session
 tokens. The desktop app offers a separate SMS sign-in when verification is required.
 
+### Kakao login from the TypeScript CLI
+
+The CLI can mint its own login session, without touching the desktop app's session
+file. From the `ts/` directory:
+
+```sh
+export PICKLE_SESSION_FILE="$HOME/.config/openpickle/cli-session.json"
+bun src/cli.ts kakao-url
+```
+
+Open `authorize_url` in a browser and sign in to Kakao. Capture the outgoing
+`redirect_uri` URL (`kakao…://oauth?code=…`) with the browser's developer tools
+(Network, preserve log) or your existing custom-scheme capture setup. This CLI
+does not register a browser callback handler or open a listening port. Then:
+
+```sh
+# Copy the full redirect URL (or just the code) first. Stdin keeps the one-use
+# authorization code out of shell history.
+pbpaste | bun src/cli.ts kakao-login
+bun src/cli.ts sync
+```
+
+Alternatively: `bun src/cli.ts kakao-login '<full redirect URL or bare code>'`.
+`parseKakaoCode` accepts either form. Success prints the same
+`{user_id, expires_at, saved_to}` object as SMS login. Existing
+`pickle login <phone>` and session refresh behavior are unchanged.
+
+`kakao-url` replaces any pending attempt and stores a fresh PKCE verifier in
+`$PICKLE_SESSION_FILE.kakao.json` (0600), without replacing an existing session.
+Both commands hold the existing session lock. The state has a local 15-minute
+lifetime and is removed after the session is saved. Only the latest URL works.
+After a failed exchange or login, generate a new URL: the authorization code may
+already have been consumed. If Pickle answers with `phone_verification_required`,
+the CLI does not write a session. Do not share or commit state or session files.
+
+Public configuration defaults are named constants in `src/kakao.ts`. Override with
+`PICKLE_KAKAO_CLIENT_ID`, `PICKLE_KAKAO_REDIRECT_URI`,
+`PICKLE_KAKAO_IOS_BUNDLE_ID`, or `PICKLE_KAKAO_KA` before `kakao-url`.
+Changing the client ID also changes the default redirect scheme. The saved attempt
+pins the configuration for the subsequent exchange.
+
 ### Kakao sign-in in the desktop app
 
 On macOS, current desktop builds offer **Continue with Kakao** on the sign-in form. The app

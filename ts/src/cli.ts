@@ -12,13 +12,16 @@ import { createInterface } from "node:readline/promises";
 import { attachmentPaths, parseSendArgs, readAttachment, uploadForSend } from "./cli-attachments.ts";
 import { PickleClient, decodeAccessToken } from "./client.ts";
 import { saveAttachmentResponse } from "./download.ts";
-import type { HistoryItem, LoginSessionRefresh } from "./types.ts";
+import { DEFAULT_KAKAO_CONFIG, KakaoError, parseKakaoCode, type KakaoConfig } from "./kakao.ts";
+import type { HistoryItem, LoginSessionIssued, LoginSessionRefresh } from "./types.ts";
 
 const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
        PICKLE_TOKEN=<jwt> pickle <command>
 
   login <phone> [carrier]      sign in with a texted code and write PICKLE_SESSION_FILE;
                                <phone> is E.164, e.g. +821012345678
+  kakao-url                    print a Kakao authorize URL and save PKCE state
+  kakao-login [redirect|code]  sign in with Kakao; reads stdin if the argument is omitted
   token                        claims and remaining lifetime of PICKLE_TOKEN
   sync                         rooms with cursors and unread counts
   history <room> [after_seq]   room history after a sequence number (default 0)
@@ -109,7 +112,100 @@ function readSessionToken(file: string): string {
   return token;
 }
 
-const session = sessionFile && command !== "token" ? openSessionFile(sessionFile, command === "login") : undefined;
+function kakaoConfigFromEnv(): KakaoConfig {
+  const clientId = process.env.PICKLE_KAKAO_CLIENT_ID ?? DEFAULT_KAKAO_CONFIG.clientId;
+  return {
+    clientId,
+    redirectUri: process.env.PICKLE_KAKAO_REDIRECT_URI ?? `kakao${clientId}://oauth`,
+    iosBundleId: process.env.PICKLE_KAKAO_IOS_BUNDLE_ID ?? DEFAULT_KAKAO_CONFIG.iosBundleId,
+    ka: process.env.PICKLE_KAKAO_KA ?? DEFAULT_KAKAO_CONFIG.ka,
+  };
+}
+
+function readKakaoState(stateFile: string): Awaited<ReturnType<PickleClient["requestKakaoAuthorizeUrl"]>> {
+  try {
+    const stat = lstatSync(stateFile);
+    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) throw new Error();
+    const pending = JSON.parse(readFileSync(stateFile, "utf8"));
+    if (
+      !/^[A-Za-z0-9_-]{43}$/.test(pending.verifier) ||
+      !Number.isFinite(pending.createdAt) ||
+      !pending.config ||
+      ![pending.config.clientId, pending.config.redirectUri, pending.config.iosBundleId, pending.config.ka].every(
+        (value: unknown) => typeof value === "string" && value.length > 0,
+      )
+    ) {
+      throw new Error();
+    }
+    return pending;
+  } catch (error) {
+    if (error instanceof KakaoError) throw error;
+    throw new KakaoError("auth", "Missing or invalid private Kakao state; run kakao-url first");
+  }
+}
+
+const session =
+  sessionFile && command !== "token"
+    ? openSessionFile(sessionFile, ["login", "kakao-url", "kakao-login"].includes(command))
+    : undefined;
+
+if (command === "kakao-url" || command === "kakao-login") {
+  if (!session) throw new Error("Kakao login requires PICKLE_SESSION_FILE");
+  const stateFile = `${session.file}.kakao.json`;
+  const signedOut = new PickleClient();
+  if (command === "kakao-url") {
+    if (args.length) throw new Error("kakao-url takes no arguments");
+    const pending = await signedOut.requestKakaoAuthorizeUrl(kakaoConfigFromEnv());
+    const temporary = join(`${session.file}.lock`, "kakao-next");
+    try {
+      await writeFile(temporary, JSON.stringify(pending), { mode: 0o600, flag: "wx" });
+      await rename(temporary, stateFile);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    const redirect = pending.config.redirectUri;
+    console.log(
+      JSON.stringify(
+        {
+          authorize_url: pending.url,
+          redirect_uri: redirect,
+          redirect_scheme: new URL(redirect).protocol.slice(0, -1),
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(0);
+  }
+  if (args.length > 1) throw new Error("kakao-login [redirect URL or code]");
+  const pending = readKakaoState(stateFile);
+  // Local safety lifetime, not a claim about Kakao's code expiration policy.
+  if (Date.now() - pending.createdAt > 15 * 60_000 || pending.createdAt > Date.now()) {
+    throw new KakaoError("auth", "Kakao state expired; run kakao-url again");
+  }
+  if (!args.length && process.stdin.isTTY) {
+    throw new Error("Pass a redirect URL or code argument, or pipe it on stdin");
+  }
+  const input = args[0] ?? (await Bun.stdin.text());
+  const code = parseKakaoCode(input, pending.config.redirectUri);
+  const idToken = await signedOut.exchangeKakaoCode(code, pending.verifier, pending.config);
+  const issued = await signedOut.loginWithKakaoIdToken(idToken);
+  if (!("login_session_token" in issued)) {
+    throw new Error("Kakao login needs phone verification; the CLI session was not saved. Run kakao-url again after verifying, or sign in another way.");
+  }
+  const sessionIssued = issued as LoginSessionIssued;
+  await session.save(sessionIssued);
+  await rm(stateFile, { force: true });
+  console.log(
+    JSON.stringify(
+      { user_id: sessionIssued.user_id, expires_at: sessionIssued.expires_at, saved_to: sessionFile },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
+
 if (command === "login") {
   const [phone, carrier] = args;
   if (!phone || !session) throw new Error("PICKLE_SESSION_FILE=<file> pickle login <phone> [carrier]");
