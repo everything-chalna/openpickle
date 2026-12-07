@@ -484,7 +484,24 @@ tokens. The desktop app offers a separate SMS sign-in when verification is requi
 ### Kakao login from the TypeScript CLI
 
 The CLI can mint its own login session, without touching the desktop app's session
-file. From the `ts/` directory:
+file. On macOS, the simplest way is the same system sign-in window the desktop app uses
+(`ASWebAuthenticationSession`):
+
+```sh
+export PICKLE_SESSION_FILE="$HOME/.config/openpickle/cli-session.json"
+bun src/cli.ts kakao-login --window
+```
+
+Sign in to Kakao in the window that opens. The window catches the `kakao…://oauth`
+redirect itself, so it works even when another app (such as an installed
+`OpenPickle.app`) owns that URL scheme; in a plain browser, Kakao's **Continue** hands the
+redirect to that app and the CLI never receives the code. The helper is compiled with
+`clang` from `macos/kakao-auth.m` on first use (Command Line Tools are enough) and cached in
+`~/Library/Caches/openpickle/`. The PKCE verifier stays in memory. Closing the window
+cancels the login; the command gives up after 10 minutes.
+
+Without the window (other platforms, or to capture the redirect yourself), from the
+`ts/` directory:
 
 ```sh
 export PICKLE_SESSION_FILE="$HOME/.config/openpickle/cli-session.json"

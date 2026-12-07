@@ -5,7 +5,8 @@
 //                        holds an exclusive lock while it can read or rotate this file.
 //   PICKLE_TOKEN         an access token (the app's Authorization header), valid for 5 minutes.
 
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -22,6 +23,8 @@ const USAGE = `usage: PICKLE_SESSION_FILE=<file> pickle <command>
                                <phone> is E.164, e.g. +821012345678
   kakao-url                    print a Kakao authorize URL and save PKCE state
   kakao-login [redirect|code]  sign in with Kakao; reads stdin if the argument is omitted
+  kakao-login --window         macOS: sign in with Kakao in a system sign-in window, as the
+                               desktop app does, and save the session without copying a code
   token                        claims and remaining lifetime of PICKLE_TOKEN
   sync                         rooms with cursors and unread counts
   history <room> [after_seq]   room history after a sequence number (default 0)
@@ -144,6 +147,43 @@ function readKakaoState(stateFile: string): Awaited<ReturnType<PickleClient["req
   }
 }
 
+/**
+ * macOS: open the authorize URL in ASWebAuthenticationSession through a small helper and return
+ * the callback URL. A plain browser hands the kakao<id>:// redirect to whichever app owns the
+ * scheme (OpenPickle.app once installed), so the CLI never sees the code. The helper is built
+ * with clang from ts/macos/kakao-auth.m on first use and cached by source hash.
+ */
+async function captureKakaoRedirect(authorizeUrl: string, scheme: string): Promise<string> {
+  if (process.platform !== "darwin") {
+    throw new Error("kakao-login --window needs macOS; use kakao-url and paste the redirect instead");
+  }
+  const source = new URL("../macos/kakao-auth.m", import.meta.url).pathname;
+  const hash = new Bun.CryptoHasher("sha256").update(readFileSync(source)).digest("hex").slice(0, 16);
+  const dir = join(homedir(), "Library", "Caches", "openpickle");
+  const helper = join(dir, `kakao-auth-${hash}`);
+  if (!existsSync(helper)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temporary = `${helper}.${process.pid}.tmp`;
+    const build = Bun.spawnSync([
+      "clang", "-fobjc-arc", "-framework", "AppKit", "-framework", "AuthenticationServices",
+      "-framework", "Foundation", source, "-o", temporary,
+    ]);
+    if (build.exitCode !== 0) {
+      throw new Error(`Could not build the macOS sign-in helper with clang: ${build.stderr.toString().trim()}`);
+    }
+    renameSync(temporary, helper);
+  }
+  console.error("A Kakao sign-in window opened. Finish signing in there; this command waits up to 10 minutes.");
+  const child = Bun.spawn([helper, authorizeUrl, scheme], { stdout: "pipe", stderr: "inherit" });
+  const timer = setTimeout(() => child.kill(), 10 * 60_000);
+  const output = await new Response(child.stdout).text();
+  const exit = await child.exited;
+  clearTimeout(timer);
+  if (exit === 3) throw new KakaoError("auth", "The Kakao sign-in window was closed before signing in");
+  if (exit !== 0) throw new KakaoError("auth", `The Kakao sign-in window failed (exit ${exit})`);
+  return output.trim();
+}
+
 const session =
   sessionFile && command !== "token"
     ? openSessionFile(sessionFile, ["login", "kakao-url", "kakao-login"].includes(command))
@@ -177,16 +217,24 @@ if (command === "kakao-url" || command === "kakao-login") {
     );
     process.exit(0);
   }
-  if (args.length > 1) throw new Error("kakao-login [redirect URL or code]");
-  const pending = readKakaoState(stateFile);
-  // Local safety lifetime, not a claim about Kakao's code expiration policy.
-  if (Date.now() - pending.createdAt > 15 * 60_000 || pending.createdAt > Date.now()) {
-    throw new KakaoError("auth", "Kakao state expired; run kakao-url again");
+  if (args.length > 1) throw new Error("kakao-login [--window | redirect URL or code]");
+  let pending: Awaited<ReturnType<PickleClient["requestKakaoAuthorizeUrl"]>>;
+  let input: string;
+  if (args[0] === "--window") {
+    // The verifier stays in memory, as in the desktop app; no state file is involved.
+    pending = await signedOut.requestKakaoAuthorizeUrl(kakaoConfigFromEnv());
+    input = await captureKakaoRedirect(pending.url, new URL(pending.config.redirectUri).protocol.slice(0, -1));
+  } else {
+    pending = readKakaoState(stateFile);
+    // Local safety lifetime, not a claim about Kakao's code expiration policy.
+    if (Date.now() - pending.createdAt > 15 * 60_000 || pending.createdAt > Date.now()) {
+      throw new KakaoError("auth", "Kakao state expired; run kakao-url again");
+    }
+    if (!args.length && process.stdin.isTTY) {
+      throw new Error("Pass --window, a redirect URL or code argument, or pipe it on stdin");
+    }
+    input = args[0] ?? (await Bun.stdin.text());
   }
-  if (!args.length && process.stdin.isTTY) {
-    throw new Error("Pass a redirect URL or code argument, or pipe it on stdin");
-  }
-  const input = args[0] ?? (await Bun.stdin.text());
   const code = parseKakaoCode(input, pending.config.redirectUri);
   const idToken = await signedOut.exchangeKakaoCode(code, pending.verifier, pending.config);
   const issued = await signedOut.loginWithKakaoIdToken(idToken);
